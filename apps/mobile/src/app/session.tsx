@@ -4,6 +4,8 @@ import { api, Me } from '../api/client';
 import * as chat from '../chat/engine';
 import type { Mode } from '../api/types';
 import { capMapCache, clearMapCache } from '../explore/mapCache';
+import { AppState } from 'react-native';
+import { flushPerf, loadPerf, setPerfSafe } from './perf';
 
 type Session = {
   me: Me;
@@ -45,6 +47,17 @@ export function SessionProvider({ me: initial, onSignedOut, children }: { me: Me
   useEffect(() => {
     if (me.safe_mode_active) void clearMapCache();
   }, [me.safe_mode_active]);
+
+  // EN-23 OB-3: anonymous speed stats, off (and wiped) in Safe Mode; sent on background.
+  const safePerf = me.safe_mode === 'on' || !!me.safe_mode_active;
+  useEffect(() => setPerfSafe(safePerf), [safePerf]);
+  useEffect(() => {
+    void loadPerf();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'background') void flushPerf();
+    });
+    return () => sub.remove();
+  }, []);
 
   // Sign-out / delete wipes device-only data (data-model.md › Device-only).
   const signOut = useCallback(() => {

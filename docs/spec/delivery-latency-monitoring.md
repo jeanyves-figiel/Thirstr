@@ -79,7 +79,8 @@ Pushes are alert-only (no background handler in the app), so wake time is mostly
 
 - Server-timing: API responses add `server-timing: app;dur=<ms>` so the app can split `api_*` into server vs network time (`api_<group>_net` = client time − server time).
 - Server folds batches into Prometheus counters (`thirstr_client_perf_bucket{name,platform,net,le}`, `thirstr_client_perf_count{name,platform}`); raw batches are not stored. Rate limit 24 batches per IP per day. Batches from builds < `min_build` dropped.
-- Opt-out: Settings › Privacy › "Share anonymous performance stats" (default on; **off and hidden in Safe Mode**, R-MX.2, AC-MX.2). Dashboard hides any cell with n < 20 (R-MX.3).
+- Opt-out: Settings › Privacy › "Share anonymous speed stats" (default on; **off and hidden in Safe Mode**, R-MX.2, AC-MX.2). Dashboard hides any cell with n < 20 (R-MX.3).
+- Built (PR C): the phone sends when the app goes to the background and the last batch is ≥ 6 h old (first batch 6 h after the first background), so ≤ 4 a day; plain JSON (a full batch is < 2 KB, a bigger one is dropped, never sent), no gzip. Kept on the phone between runs (AsyncStorage), wiped when Safe Mode turns on or the toggle goes off. Nothing is kept or sent until the session knows the Safe Mode state. `app_start` = JS start → main screen mounted; `explore_first` = first grid/map request → answer; `send_delivered` only for messages sent in the last hour. `offline_minutes`, `map_tiles`, `profile_open`, `chat_open` are allowlisted on the server, not measured yet (follow-up).
 
 ### OB-4 New SLOs (add to slos.md § 2)
 | ID | SLO | SLI | Objective (28 d) |

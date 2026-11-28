@@ -177,6 +177,17 @@ defmodule ThirstrWeb.Telemetry do
       counter("thirstr.push.send.count", tags: [:platform, :outcome]),
       counter("thirstr.client.error.count", tags: [:platform, :fatal]),
       counter("thirstr.client.session.count", tags: [:platform]),
+      # EN-23 OB-3: app speed stats, cumulative buckets per batch (Thirstr.ClientPerf)
+      sum("thirstr.client.perf.bucket",
+        event_name: [:thirstr, :client, :perf],
+        measurement: :n,
+        tags: [:name, :platform, :net, :le]
+      ),
+      sum("thirstr.client.perf.counter",
+        event_name: [:thirstr, :client, :perf_counter],
+        measurement: :n,
+        tags: [:name, :platform]
+      ),
       counter("thirstr.valkey.fallback.count"),
       last_value("thirstr.db.size_bytes"),
       last_value("thirstr.retention.overdue", tags: [:rule]),

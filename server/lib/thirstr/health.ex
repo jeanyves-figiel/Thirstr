@@ -12,7 +12,7 @@ defmodule Thirstr.Health do
   @groups [
     {"Chat", "/v1/mls.*"},
     {"Explore", "/v1/explore.*"},
-    {"Profile", "/v1/(me|profiles).*"},
+    {"Profile", "/v1/(me|profiles)(/.*)?"},
     {"Auth", "/v1/auth.*"},
     {"Media", "/v1/media.*"},
     {"Other", "other"}
@@ -151,7 +151,31 @@ defmodule Thirstr.Health do
         {"slo_#{id}_#{suffix}", {:instant, s.(win)}}
       end
 
-    base |> Map.merge(sends) |> Map.merge(push) |> Map.merge(api) |> Map.merge(slos)
+    rum =
+      for {name, _} <- rum_list(), {k, q} <- [{"p50", 0.5}, {"p95", 0.95}], into: %{} do
+        {"rum_#{name}_#{k}",
+         {:instant, pct.(q, ~s|thirstr_client_perf_bucket{#{a},name="#{name}"}|)}}
+      end
+
+    rum_n =
+      for {name, _} <- rum_list(), into: %{} do
+        {"rum_#{name}_n",
+         {:instant, inc.(~s|thirstr_client_perf_bucket{#{a},name="#{name}",le="+Inf"}|)}}
+      end
+
+    rum_c =
+      for name <- ~w(outbox_retry outbox_gave_up decrypt_gave_up), into: %{} do
+        {"rum_#{name}", {:instant, inc.(~s|thirstr_client_perf_counter{#{a},name="#{name}"}|)}}
+      end
+
+    base
+    |> Map.merge(sends)
+    |> Map.merge(push)
+    |> Map.merge(api)
+    |> Map.merge(slos)
+    |> Map.merge(rum)
+    |> Map.merge(rum_n)
+    |> Map.merge(rum_c)
   end
 
   defp ratio_good(bucket, le, w) do
@@ -203,6 +227,18 @@ defmodule Thirstr.Health do
   end
 
   def groups, do: Enum.map(@groups, &elem(&1, 0))
+
+  @doc "App speed stats shown on the page (EN-23 OB-3): metric name → label."
+  def rum_list do
+    [
+      {"send_ack", "Send → ✓ (server has it)"},
+      {"send_delivered", "Send → ✓✓ (delivered)"},
+      {"socket_connect", "Chat connection"},
+      {"explore_first", "Explore first answer"},
+      {"app_start", "App start"},
+      {"api_chat_net", "Chat API, network part"}
+    ]
+  end
 
   # ------------------------------------------------------------------ Prometheus
 

@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { clientHeaders, markUpgradeRequired } from '../app/config';
 import { newKey, retriable } from './idempotency';
+import { apiTimed } from '../app/perf';
 import type { MyProfile, NowStatus, Settings } from './types';
 
 // Web build is served by the API host (DEV: https://localhost:7443), so same-origin by default.
@@ -196,6 +197,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   const again = retriable(method, path);
   if (again) headers['idempotency-key'] = newKey();
   let res: Response | undefined;
+  const t0 = Date.now();
   for (let attempt = 0; !res; attempt++) {
     const ctl = timeoutMs ? new AbortController() : null;
     const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
@@ -212,6 +214,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
       if (timer) clearTimeout(timer);
     }
   }
+  apiTimed(path, Date.now() - t0, res.headers?.get?.('server-timing') ?? null); // EN-23 OB-3
   // #116: a parallel call may already have refreshed; only refresh if our token is still the stored one.
   if (res.status === 401 && retry && access && ((await secure.get(K.access)) !== access || (await refresh()))) return api<T>(method, path, body, false, timeoutMs);
   if (res.status === 426) markUpgradeRequired(); // EN-14: build below the minimum

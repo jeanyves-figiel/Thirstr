@@ -31,6 +31,8 @@
 | `thirstr_socket_live`, `thirstr_socket_join_duration_ms{env}`, `thirstr_socket_close_count{reason}` | live envelope sockets per node, join time, disconnects |
 | `thirstr_push_provider_duration_ms{platform,outcome}` | APNs / FCM call time; `thirstr_push_send_count` also has `outcome="gone"` (dead token forgotten) |
 | `thirstr_push_wake_duration_ms{platform}`, `thirstr_push_wake_result_count{platform,result}` | push accepted → that phone's next pull / socket join (≤ 15 min = `woke`). Pushes are alert-only, so this is mostly "time until the member opened the app": informative, not alerted |
+| `thirstr_client_perf_bucket{name,platform,net,le}` | app speed stats (EN-23 OB-3): cumulative bucket counts per allowlisted `name` (`send_ack`, `api_chat`, …), edges 50 ms…30 s + `+Inf`; `histogram_quantile` works on it |
+| `thirstr_client_perf_counter{name,platform}` | app counters (EN-23 OB-3): `outbox_retry`, `outbox_gave_up`, `dup_dropped`, `decrypt_pending`, `decrypt_gave_up`, `socket_reconnects`, `expired_notices` |
 
 ## Alert rules
 Paging runs from GitHub Actions to Pushover (EN-06): rules live in `infra/alerts/rules.json`, one runbook section each in `alerts.md`, setup in `on-call.md`. The table below is the original reference; `rules.json` wins where they differ. Backups stale is not paged yet (#276).

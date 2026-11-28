@@ -1,5 +1,6 @@
 import { api } from '../api/client';
 import type { Card, ExploreSummary, Grid, MapData, Mode, Place } from '../api/types';
+import * as perf from '../app/perf';
 
 export type Filters = {
   age_min?: number;
@@ -42,10 +43,16 @@ export function query(intents: Mode[], f: Filters, extra: Record<string, string>
 /** F-20 R-20.15: `trip` = Look around that trip city (its id goes as `trip_id`). */
 type X = { trip?: string | null };
 const tp = (x?: X): Record<string, string> => (x?.trip ? { trip_id: x.trip } : {});
-export const loadGrid = (i: Mode[], f: Filters, cursor?: string | null, x?: X) => api<Grid>('GET', '/explore/grid?' + query(i, f, { ...(cursor ? { cursor } : {}), ...tp(x) }));
+/** EN-23 OB-3: first grid or map answer of the run → `explore_first` (request start → data). */
+function firstPaint<T>(p: Promise<T>): Promise<T> {
+  const t = Date.now();
+  return p.then((v) => (perf.first('explore_first', Date.now() - t), v));
+}
+
+export const loadGrid = (i: Mode[], f: Filters, cursor?: string | null, x?: X) => firstPaint(api<Grid>('GET', '/explore/grid?' + query(i, f, { ...(cursor ? { cursor } : {}), ...tp(x) })));
 export const loadTray = (i: Mode[], f: Filters, x?: X) => api<{ items: Card[] }>('GET', '/explore/tray?' + query(i, f, tp(x)));
 const bboxParam = (b: [number, number, number, number]) => b.map((n) => n.toFixed(5)).join(',');
-export const loadMap = (i: Mode[], f: Filters, bbox: [number, number, number, number], x?: X) => api<MapData>('GET', '/explore/map?' + query(i, f, { bbox: bboxParam(bbox), ...tp(x) }));
+export const loadMap = (i: Mode[], f: Filters, bbox: [number, number, number, number], x?: X) => firstPaint(api<MapData>('GET', '/explore/map?' + query(i, f, { bbox: bboxParam(bbox), ...tp(x) })));
 export const loadSummary = (i: Mode[], f: Filters, x?: X) => api<ExploreSummary>('GET', '/explore/summary?' + query(i, f, tp(x)));
 /** F-20 R-20.11: visitors for the map bubble (count, centre, first faces). */
 export const loadVisitors = (i: Mode[], f: Filters, x?: X) =>

@@ -32,6 +32,8 @@ import { SignInEmailSheet } from '../SignInEmail';
 import { recoveryRowValue } from '../RecoveryScreen';
 import { Group, Page, Row, SegBlock, SwitchRow, useSettings } from './parts';
 import { bx } from '../../i18n/backup';
+import { pfx } from '../../i18n/perf';
+import { clearPerf } from '../../app/perf';
 import { useBackupSummary } from './ChatBackupScreen';
 
 type Nav = { navigate: (s: string, p?: object) => void; goBack?: () => void };
@@ -44,6 +46,7 @@ export function PrivacySettings() {
   const { st, put, err, setErr } = useSettings();
   const [loc, setLoc] = useState(false);
   const [ageDraft, setAgeDraft] = useState<[number, number] | null>(null);
+  const [perfOn, setPerfOn] = useState(prefs().perfStats !== false);
   useEffect(() => {
     if (!ageDraft) return;
     const t = setTimeout(() => put({ hide_from_age_min: ageDraft[0] === 18 ? null : ageDraft[0], hide_from_age_max: ageDraft[1] === 99 ? null : ageDraft[1] }), 600);
@@ -107,6 +110,22 @@ export function PrivacySettings() {
         {/* F-21 R-21.17 (#212, D-21b C) */}
         <SwitchRow title={momentsTx.quietTitle} sub={momentsTx.quietSub} value={st.moments_quiet === true} onChange={(v) => put({ moments_quiet: v })} />
       </Group>
+      {/* EN-23 OB-3 (#343): device-only, hidden in Safe Mode (never sent there). */}
+      {me.safe_mode === 'on' || me.safe_mode_active ? null : (
+        <Group>
+          <SwitchRow
+            testID="perf-stats"
+            title={pfx.title}
+            sub={pfx.sub}
+            value={perfOn}
+            onChange={(v) => {
+              setPerfOn(v);
+              void setPrefs({ perfStats: v });
+              if (!v) void clearPerf();
+            }}
+          />
+        </Group>
+      )}
       <LocationSheet visible={loc} onClose={() => setLoc(false)} />
     </Page>
   );

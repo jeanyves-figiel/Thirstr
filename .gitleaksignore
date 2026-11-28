@@ -1,0 +1,3 @@
+# False positive (generic-api-key on a storage key name 'thirstr.ask.recent.v1', not a secret).
+# Key renamed in the next commit; this fingerprint only covers that one line in history.
+502b28f386153fac3decade30b6f22022abd00be:apps/mobile/src/match/recent.ts:generic-api-key:6

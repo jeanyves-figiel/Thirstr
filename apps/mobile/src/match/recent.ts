@@ -3,7 +3,7 @@ import { privateStore } from '../app/privateStore';
 
 // F-24 R-24.1 (#346): the person's own last asks, on this phone only (encrypted store), max 20,
 // newest first. Up to 3 show as suggestion chips; cleared in Settings › Ask, Fit & Picks (R-24.30).
-const KEY = 'thirstr.ask.recent.v1';
+const KEY = 'thirstr.asks.v1';
 const MAX = 20;
 let items: string[] = [];
 let loaded = false;

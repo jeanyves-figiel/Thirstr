@@ -82,6 +82,8 @@ export type PlusLimits = {
   chat_folders: number;
   extras: boolean;
   views_list: boolean;
+  /** F-25 (#339): Refill cards, after-date question, Me › Refill. */
+  refill?: boolean;
   /** F-24 (#338): Ask, Fit & Picks. Absent on older servers (= Plus, the beta behaviour). */
   ai_match?: boolean;
   picks_per_day?: number;

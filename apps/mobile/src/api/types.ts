@@ -58,6 +58,8 @@ export type Card = {
   trip?: VisitorTrip | null;
   /** F-21 R-21.27 (#212): ring data, null when he has no Moment I may see. */
   moments?: MomentsBadge;
+  /** F-25 R-25.1 (#339): he lets people he met find him again (Refill). */
+  resurface?: boolean;
   /** F-24 R-24.11: fields my phone uses for Fit and Picks (Plus viewers; absent if he opted out). */
   match?: Record<string, unknown> | null;
 };
@@ -131,6 +133,8 @@ export type ProfileView = {
   moments?: MomentsBadge;
   /** F-20 R-20.7: his shown trip to the viewer's area. */
   trip?: VisitorTrip | null;
+  /** F-25 R-25.1 (#339) */
+  resurface?: boolean;
   /** F-24 R-24.15: false when he opted out of others' Fit. */
   fit_ok?: boolean;
 };
@@ -147,6 +151,8 @@ export type Settings = {
   show_in_venues: boolean;
   /** F-20 R-17.14 */
   show_to_remote?: boolean;
+  /** F-25 R-25.2 (#339): people I've met can find me again with Refill. */
+  resurface_ok?: boolean;
   show_distance: 'exact' | 'range' | 'none';
   online_visible: boolean;
   read_receipts: boolean;

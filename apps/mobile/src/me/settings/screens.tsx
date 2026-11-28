@@ -1,6 +1,7 @@
 import { mod } from '../../i18n/mod';
 import { mx as momentsTx } from '../../i18n/moments';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { rfx } from '../../i18n/refill';
 import { mt } from '../../i18n/match';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
@@ -111,6 +112,10 @@ export function PrivacySettings() {
         <SwitchRow title={S.online} sub={S.onlineSub} value={st.online_visible} onChange={(v) => put({ online_visible: v })} />
         {/* F-21 R-21.17 (#212, D-21b C) */}
         <SwitchRow title={momentsTx.quietTitle} sub={momentsTx.quietSub} value={st.moments_quiet === true} onChange={(v) => put({ moments_quiet: v })} />
+      </Group>
+      {/* F-25 (#339): Refill (who can find me again, cards, triggers). */}
+      <Group>
+        <Row testID="privacy-refill" title={rfx.setTitle} sub={rfx.findMe} value={st.resurface_ok ? rfx.on : rfx.off} valueTone={color.personal} onPress={() => nav.navigate('RefillSettings')} />
       </Group>
       {/* EN-23 OB-3 (#343): device-only, hidden in Safe Mode (never sent there). */}
       {me.safe_mode === 'on' || me.safe_mode_active ? null : (

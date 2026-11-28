@@ -26,6 +26,7 @@ export const PLUS_FALLBACK: PlusLimits = {
   chat_folders: 10,
   extras: true,
   views_list: true,
+  refill: true,
   ai_match: true,
   picks_per_day: 10,
 };

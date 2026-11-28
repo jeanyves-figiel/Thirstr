@@ -2,6 +2,7 @@ import { mod } from '../../i18n/mod';
 import { mx as momentsTx } from '../../i18n/moments';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { rfx } from '../../i18n/refill';
+import { mt } from '../../i18n/match';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 import { api, ApiError, clearSession, Me } from '../../api/client';
@@ -33,6 +34,8 @@ import { SignInEmailSheet } from '../SignInEmail';
 import { recoveryRowValue } from '../RecoveryScreen';
 import { Group, Page, Row, SegBlock, SwitchRow, useSettings } from './parts';
 import { bx } from '../../i18n/backup';
+import { pfx } from '../../i18n/perf';
+import { clearPerf } from '../../app/perf';
 import { useBackupSummary } from './ChatBackupScreen';
 
 type Nav = { navigate: (s: string, p?: object) => void; goBack?: () => void };
@@ -42,10 +45,11 @@ const hh = (h: number) => `${String(h).padStart(2, '0')}:00`;
 // S-67 Privacy & visibility (F-17 R-17.7, R-17.11; F-05 R-05.6).
 export function PrivacySettings() {
   const { me, setMe } = useSession();
-  const navigation = useNavigation();
+  const nav = useNavigation<{ navigate: (s: string) => void }>();
   const { st, put, err, setErr } = useSettings();
   const [loc, setLoc] = useState(false);
   const [ageDraft, setAgeDraft] = useState<[number, number] | null>(null);
+  const [perfOn, setPerfOn] = useState(prefs().perfStats !== false);
   useEffect(() => {
     if (!ageDraft) return;
     const t = setTimeout(() => put({ hide_from_age_min: ageDraft[0] === 18 ? null : ageDraft[0], hide_from_age_max: ageDraft[1] === 99 ? null : ageDraft[1] }), 600);
@@ -111,7 +115,27 @@ export function PrivacySettings() {
       </Group>
       {/* F-25 (#339): Refill (who can find me again, cards, triggers). */}
       <Group>
-        <Row testID="privacy-refill" title={rfx.setTitle} sub={rfx.findMe} value={st.resurface_ok ? rfx.on : rfx.off} valueTone={color.personal} onPress={() => (navigation.navigate as (r: string) => void)('RefillSettings')} />
+        <Row testID="privacy-refill" title={rfx.setTitle} sub={rfx.findMe} value={st.resurface_ok ? rfx.on : rfx.off} valueTone={color.personal} onPress={() => nav.navigate('RefillSettings')} />
+      </Group>
+      {/* EN-23 OB-3 (#343): device-only, hidden in Safe Mode (never sent there). */}
+      {me.safe_mode === 'on' || me.safe_mode_active ? null : (
+        <Group>
+          <SwitchRow
+            testID="perf-stats"
+            title={pfx.title}
+            sub={pfx.sub}
+            value={perfOn}
+            onChange={(v) => {
+              setPerfOn(v);
+              void setPrefs({ perfStats: v });
+              if (!v) void clearPerf();
+            }}
+          />
+        </Group>
+      )}
+      {/* F-24 R-24.30 (#338) */}
+      <Group>
+        <Row testID="privacy-ai" title={mt.settingsRow} sub={mt.settingsRowSub} left={<Icon.Spark size={18} />} onPress={() => nav.navigate('AiSettings')} />
       </Group>
       <LocationSheet visible={loc} onClose={() => setLoc(false)} />
     </Page>

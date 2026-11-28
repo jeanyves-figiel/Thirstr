@@ -1,3 +1,4 @@
+import { AiSettingsScreen } from '../match/AiSettingsScreen';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useFriendPerks } from '../chat/friendPerks';
 import { createNavigationContainerRef, DarkTheme, NavigationContainer, StackActions, type NavigationState } from '@react-navigation/native';
@@ -57,6 +58,7 @@ import { LockGate } from '../safety/LockGate';
 import { SafeModeAuto } from '../safety/SafeModeAuto';
 import { loadPrefs } from '../me/prefs';
 import { startDataSaver } from './dataSaver';
+import * as perf from './perf';
 import { feel } from '../ui/haptics';
 import { dx } from '../i18n/date';
 import { LiveBar, SafetyQuickScreen, useCheckin } from '../safety/live';
@@ -416,6 +418,7 @@ export function Main() {
   const { mode } = useSession();
   // Hosts keep party / activity / club group chats in step with their member lists.
   React.useEffect(() => {
+    perf.first('app_start'); // EN-23 OB-3: JS start → main screen mounted
     loadPrefs();
     startDataSaver();
     resyncHostGroups().catch(() => {});
@@ -457,6 +460,7 @@ export function Main() {
           <Stack.Screen name="EditSection" component={EditSectionScreen as React.ComponentType} options={(x) => ({ ...sub(x), ...edgeOnly })} />
           <Stack.Screen name="Settings" component={SettingsScreen as React.ComponentType} options={sub} />
           <Stack.Screen name="PrivacySettings" component={PrivacySettings} options={sub} />
+          <Stack.Screen name="AiSettings" component={AiSettingsScreen as React.ComponentType} options={sub} />
           <Stack.Screen name="ChatSettings" component={ChatSettings} options={sub} />
           <Stack.Screen name="DataSaverSettings" component={DataSaverSettings} options={sub} />
           <Stack.Screen name="ChatBackupSettings" component={ChatBackupSettings as React.ComponentType} options={sub} />

@@ -13,6 +13,7 @@ POST creates accept `Idempotency-Key: <8–64 of [A-Za-z0-9_-]>` (signed-in only
 - `GET /v1/config` (no account) → `{min_build: {ios, android}, upgrade_required, store_url: {ios, android}, flags: {name: bool}}`. Cached 60 s by the client, kept on the phone for offline use; fetched at start and on every foreground.
 - Every request may send `x-thirstr-platform` and `x-thirstr-build` (native build number). A native build below `min_build` gets **426** `upgrade_required` on every endpoint except `/v1/config` and `/v1/health`; the app then shows the forced-update screen (chats stay on the phone). Requests without a build number (older builds, web) pass.
 - `POST /v1/client/errors` (no account, EN-05) `{platform: ios|android|web, build?, fatal?, message, stack?}` → 204; 422 if platform or message missing. Scrubbed, grouped by signature, kept 30 days after last seen. `POST /v1/client/sessions` `{platform}` → 204 (anonymous start ping, crash-free rate). Both limited to 120 per IP per hour.
+- `POST /v1/client/perf` (no account, EN-23 OB-3) `{platform, build?, net: wifi|cell|other, metrics: {name: [10 bucket counts] | count}}` → 204; 422 if platform or metrics missing. Allowlisted names only (others dropped), builds below `min_build` dropped, nothing stored: folded into `thirstr_client_perf_*` counters. 24 per IP per day. Every `/v1` answer carries `server-timing: app;dur=<ms>`.
 - Flags: unknown name = off; known name without a row = on (code defaults); a row with `enabled = false` is a kill switch. Rules: `platforms`, `min_build` per platform, `percent` (stable per install). No country targeting yet. Ops: `docs/runbooks/flags.md`.
 
 ### Auth (F-01)
@@ -87,7 +88,7 @@ Outside `/v1`: `GET /.well-known/apple-app-site-association` → `{webcredential
 Blind signature (R-03.4, Chaum RSA-FDH): client picks random `token` and `r`, sends `FDH(token)·rᵉ mod n`, unblinds `s = s'·r⁻¹ mod n`. The issuer key is generated once and kept in `server_keys`. Credentials lapse after 12 months (daily sweep, R-03.7).
 
 ### Profiles (F-06)
-| GET | /profile-options | {options:{field:[values]}, defaults:{field:{visibility, kinds}}, health:[…]} (field catalogue) |
+| GET | /profile-options | {options:{field:[values]}, defaults:{field:{visibility, kinds}}, health:[…], interest_groups:[{id, interests}]} (field catalogue; `interests` F-24 R-24.10) |
 | GET | /me/profiles | {profiles:[MyProfile]} (always exactly one; MyProfile has `show_in`, photos have `main_ok`) |
 | PATCH | /me/profiles/{id} | {display_name?, fields?, visibility_map?, show_in?} (show_in ≥ 1 else 422 `show_in_empty`) → MyProfile. Values whose visibility is `chats`/`only_me` are dropped (kept on device, R-06.6); health fields can't be `public`; bio/text checked for contact details and links (R-06.10) |
 | POST | /me/profiles/{id}/photos | {slot, content_type} → {photo_id, put_url} |
@@ -137,7 +138,7 @@ Trip: `{id, city:{id, name, country, lat, lng}, first_day, last_day, show_days, 
 F-25 (#339): Explore cards and `GET /profiles/:id` carry `resurface` (bool): the profile's `resurface_ok` setting, false while he is in Safe Mode and on one's own profile. `GET /profiles/:id?purpose=refill` (the app checking one past contact before a Refill card) must never count as a profile view (F-23 Views).
 
 ### Settings & Safe Mode (F-17, F-14)
-| GET · PATCH | /me/settings | server-enforced settings (hide_from_*, show_in_*, show_to_remote (F-20, default true), resurface_ok (F-25, default false), show_distance, online_visible, read_receipts, who_can_message, explicit_from_strangers, disappearing_default, push, quiet_hours) |
+| GET · PATCH | /me/settings | server-enforced settings (hide_from_*, show_in_*, show_to_remote (F-20, default true), resurface_ok (F-25, default false), show_distance, online_visible, read_receipts, who_can_message, explicit_from_strangers, disappearing_default, push, quiet_hours, fit_visible (F-24, default true)) |
 | PUT | /me/safe_mode | {setting: auto\|on\|off, active: bool} → Me (country detection stays on device) |
 | GET | /safe-mode/countries | public, `cache-control: public, max-age=21600` → {version, source, countries: [ISO alpha-2]}; same body for every caller (R-14.1a) |
 
@@ -260,6 +261,8 @@ Public page `GET /p/{slug}` (HTML, no scripts) — I-02.
 | DELETE | /moments/{id} | → 204 |
 | PUT · DELETE | /moments/mutes/{profile_id} | mute / unmute his Moments → 204 |
 Explore cards (`grid`, `tray`, `map` pins and avatars) and `GET /profiles/{id}` gain `moments: {live, unseen, thumb?} \| null`. `PATCH /me/settings` gains `moments_quiet`.
+
+F-24 Ask, Fit & Picks (#338): `limits` gains `ai_match` (bool) and `picks_per_day`. For viewers with `ai_match`, grid and tray cards gain `match {interests, tribes, sports, sport_level, schedule, looking_for, position, hosting, practices, limits}` (visible, lensed fields only; absent when the owner set `fit_visible: false`). `GET /profiles/{id}` gains `fit_ok`. Explore filter `interests` (any of). Scores are worked out on the phone and never sent.
 
 ## Realtime (Phoenix Channels, WSS)
 Connect: `wss://<api host>/socket/websocket?token=<access token>&vsn=2.0.0`, then join `user:me` (beta: one private topic per account; the server maps it).

@@ -138,6 +138,8 @@ defmodule Thirstr.Social do
          moments: Thirstr.Moments.summary(viewer, t.id, lens),
          # F-25 R-25.1 (#339)
          resurface: t.account_id != viewer.id and Settings.resurface?(t.settings),
+         # F-24 R-24.15: false when he opted out of others' Fit (no "Why you fit" card)
+         fit_ok: (t.settings || %{})["fit_visible"] != false,
          self: t.account_id == viewer.id
        }}
     end

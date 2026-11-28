@@ -52,7 +52,7 @@ defmodule ThirstrWeb.AdminHealthController do
     #{slo_table(v)}
     #{chart(v, range)}
     <div class="hgrid">#{counts(v, range)}#{notif(v, range)}</div>
-    #{rum()}
+    #{rum(v)}
     <div class="hgrid">#{api(v, range)}#{attention(v, probe)}</div>
     """
 
@@ -365,8 +365,27 @@ defmodule ThirstrWeb.AdminHealthController do
     ~s|<section class="card"><h2>#{title} <span class="r">#{right}</span></h2><div class="funnel">#{inner}</div></section>|
   end
 
-  defp rum do
-    ~s|<section class="card"><h2>In the app <span class="r">anonymous stats from phones · rows under 20 samples hidden</span></h2>#{ThirstrWeb.AdminUI.empty("Arrives with the next app build", "Send → ✓, send → ✓✓, Explore first paint, map tiles, app start and push → chat, bucketed on the phone, EN-23 OB-3.")}</section>|
+  # R-MX.3: a row with fewer than 20 samples is hidden.
+  defp rum(v) do
+    rows =
+      for {name, label} <- Health.rum_list(), (v["rum_#{name}_n"] || 0) >= 20 do
+        ~s|<tr><td>#{label}</td><td class="n">#{ms_or_dash(v["rum_#{name}_p50"])}</td><td class="n">#{ms_or_dash(v["rum_#{name}_p95"])}</td><td class="n">#{fmt_n(v["rum_#{name}_n"])}</td></tr>|
+      end
+
+    counts =
+      "#{fmt_n(v["rum_outbox_retry"])} send retries · #{fmt_n(v["rum_outbox_gave_up"])} \"Not sent\" · #{fmt_n(v["rum_decrypt_gave_up"])} couldn't decrypt"
+
+    body =
+      if rows == [],
+        do:
+          ThirstrWeb.AdminUI.empty(
+            "Not enough phones yet",
+            "Rows show once 20 or more samples are in the range (apps send at most every 6 h)."
+          ),
+        else:
+          ~s|<div class="scroll"><table><thead><tr><th>Step</th><th class="rt">p50</th><th class="rt">p95</th><th class="rt">Samples</th></tr></thead><tbody>#{Enum.join(rows)}</tbody></table></div>|
+
+    ~s|<section class="card"><h2>In the app <span class="r">anonymous stats from phones · #{counts}</span></h2>#{body}</section>|
   end
 
   defp attention(v, probe) do
@@ -404,6 +423,9 @@ defmodule ThirstrWeb.AdminHealthController do
   end
 
   # ------------------------------------------------------------------ format
+
+  defp ms_or_dash(nil), do: "–"
+  defp ms_or_dash(ms), do: fmt_ms(ms)
 
   defp fmt_ms(ms) when ms >= 60_000, do: "#{Float.round(ms / 60_000, 1)} min"
   defp fmt_ms(ms) when ms >= 1000, do: "#{Float.round(ms / 1000, 1)} s"
@@ -476,7 +498,7 @@ defmodule ThirstrWeb.AdminHealthController do
     th.rt{text-align:right}
     td{padding:9px 6px;border-bottom:1px solid var(--line)}
     tr:last-child td{border-bottom:0}
-    td.n{text-align:right;font-family:var(--mono)}
+    td.n{text-align:right;font-family:var(--mono);white-space:nowrap}
     td .sl{display:block;font-size:11.5px;color:var(--muted)}
     .lg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--fg2);margin-bottom:6px}
     .lg i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:3px}

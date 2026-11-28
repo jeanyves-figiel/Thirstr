@@ -25,6 +25,10 @@ defmodule ThirstrWeb.Router do
     plug ThirstrWeb.Plugs.RateLimit, bucket: "crep", limit: 120, window: 3600
   end
 
+  pipeline :client_perf_limit do
+    plug ThirstrWeb.Plugs.RateLimit, bucket: "cperf", limit: 24, window: 86_400
+  end
+
   pipeline :relay_limit do
     plug ThirstrWeb.Plugs.RateLimit, bucket: "relay", limit: 60, window: 60
   end
@@ -233,6 +237,12 @@ defmodule ThirstrWeb.Router do
       pipe_through [:client_report_limit]
       post "/errors", ClientController, :error
       post "/sessions", ClientController, :session
+    end
+
+    # EN-23 OB-3 (#343): anonymous speed stats, 24 batches per IP per day
+    scope "/client" do
+      pipe_through [:client_perf_limit]
+      post "/perf", ClientController, :perf
     end
 
     scope "/auth" do

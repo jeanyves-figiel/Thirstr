@@ -36,7 +36,10 @@ defmodule Thirstr.Plus do
     extras: false,
     views_list: false,
     # F-25 (#339, D-26): Refill cards, after-date rating, Me › Refill
-    refill: false
+    refill: false,
+    # F-24 (#338, D-27): Ask, Fit & Picks
+    ai_match: false,
+    picks_per_day: 0
   }
 
   # nil = no Plus limit (the shared abuse caps still apply).
@@ -61,7 +64,9 @@ defmodule Thirstr.Plus do
     chat_folders: 10,
     extras: true,
     views_list: true,
-    refill: true
+    refill: true,
+    ai_match: true,
+    picks_per_day: 10
   }
 
   def free_limits, do: @free

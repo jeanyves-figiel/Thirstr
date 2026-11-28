@@ -8,6 +8,10 @@ defmodule ThirstrWeb.ClientController do
     with :ok <- ClientErrors.record(params), do: send_resp(conn, 204, "")
   end
 
+  def perf(conn, params) do
+    with :ok <- Thirstr.ClientPerf.record(params), do: send_resp(conn, 204, "")
+  end
+
   def session(conn, params) do
     with :ok <- ClientErrors.session(params["platform"]), do: send_resp(conn, 204, "")
   end

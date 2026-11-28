@@ -58,6 +58,7 @@ import { LockGate } from '../safety/LockGate';
 import { SafeModeAuto } from '../safety/SafeModeAuto';
 import { loadPrefs } from '../me/prefs';
 import { startDataSaver } from './dataSaver';
+import * as perf from './perf';
 import { feel } from '../ui/haptics';
 import { dx } from '../i18n/date';
 import { LiveBar, SafetyQuickScreen, useCheckin } from '../safety/live';
@@ -414,6 +415,7 @@ export function Main() {
   const { mode } = useSession();
   // Hosts keep party / activity / club group chats in step with their member lists.
   React.useEffect(() => {
+    perf.first('app_start'); // EN-23 OB-3: JS start → main screen mounted
     loadPrefs();
     startDataSaver();
     resyncHostGroups().catch(() => {});

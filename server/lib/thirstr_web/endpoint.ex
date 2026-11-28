@@ -23,6 +23,7 @@ defmodule ThirstrWeb.Endpoint do
     json_decoder: Phoenix.json_library()
 
   plug Plug.Head
+  plug ThirstrWeb.Plugs.ServerTiming
   plug ThirstrWeb.Plugs.Site
   plug ThirstrWeb.Router
 end

@@ -20,6 +20,7 @@ import { vcx } from '../i18n/vcheck';
 import { ppl } from '../i18n/people';
 import { getLocal } from '../me/localFields';
 import { setBadge, type MomentsBadge } from '../moments/api';
+import * as perf from '../app/perf';
 
 export type Ttl = '24h' | '7d' | 'never';
 export const TTL_S: Record<Ttl, number | null> = {
@@ -376,7 +377,12 @@ function connect() {
     refresh();
   });
   // R-07.19: connection state drives the "Waiting for network" chip and outbox drains.
-  s.onOpen(() => setOnline(true));
+  let opened = 0;
+  const tc = Date.now();
+  s.onOpen(() => {
+    if (opened++) perf.count('socket_reconnects');
+    setOnline(true);
+  });
   s.onClose(() => setOnline(false));
   refresh().then(() => {
     s.connect();
@@ -398,6 +404,7 @@ function connect() {
     // B3: party / activity / club membership changed: hosts re-sync their group chats.
     for (const ev of ['party.request', 'party.accepted', 'party.status', 'activity.join', 'club.request']) ch.on(ev, () => emit('scene'));
     ch.join().receive('ok', () => {
+      perf.first('socket_connect', Date.now() - tc);
       pull();
       drain();
       if (watched) ch.push('moments.watch', watched);
@@ -495,7 +502,8 @@ async function ingest(msgs: Incoming[]): Promise<{ done: number[]; inbound: Set<
   const done: number[] = [];
   const inbound = new Set<string>();
   for (const m of msgs) {
-    if (!seen.has(m.id)) {
+    if (seen.has(m.id)) perf.count('dup_dropped');
+    else {
       const res = await handle(m);
       if (res === 'pending') await addPending(m);
       else if (res) inbound.add(res);
@@ -607,7 +615,10 @@ async function handle(m: Incoming): Promise<string | 'pending' | null> {
 
 async function addPending(m: Incoming) {
   const list = (await kv.get<Pending[]>('pending')) ?? [];
-  if (!list.some((x) => x.m.id === m.id)) list.push({ m, first: Date.now() });
+  if (!list.some((x) => x.m.id === m.id)) {
+    list.push({ m, first: Date.now() });
+    perf.count('decrypt_pending');
+  }
   await kv.set('pending', list);
 }
 
@@ -635,6 +646,7 @@ async function retryPending() {
 
 async function giveUp(m: Incoming) {
   if (m.kind !== 'app') return; // handshake only: the notice comes with the app message it breaks
+  perf.count('decrypt_gave_up');
   const gid = hex(fromB64(m.group_id));
   const cid = (await kv.get<string>('g2c:' + gid)) ?? convId(m.to_profile_id, m.from_profile_id);
   const c = convs[cid] ?? (await ensureConv(m.to_profile_id, m.from_profile_id));
@@ -670,6 +682,7 @@ async function addNotice(cid: string, kind: 'undecryptable' | 'expired', n?: num
 }
 
 async function noticeExpired(gidB64: string, n: number) {
+  perf.count('expired_notices', n);
   const cid = await kv.get<string>('g2c:' + hex(fromB64(gidB64)));
   if (cid && convs[cid]) await addNotice(cid, 'expired', n);
 }
@@ -701,6 +714,8 @@ async function receive(cid: string, w: Wire, serverAt: number, from?: string, ra
         if (x.from !== 'me') continue;
         const readBy = status === 'read' && c.ctx && from ? [...new Set([...(x.readBy ?? []), from])] : x.readBy;
         const next = { ...x, status: up(x.status, status), readAt: status === 'read' ? (x.readAt ?? Date.now()) : x.readAt, readBy };
+        // EN-23 OB-3: tap Send → ✓✓, once per message, only for recent ones (old chats skew it).
+        if (status === 'delivered' && RANK[x.status ?? 'sending'] < 2 && x.at > Date.now() - 3600_000) perf.observe('send_delivered', Date.now() - x.at);
         if (next.status !== x.status || next.readBy?.length !== x.readBy?.length) out.push(next);
       }
       return { put: out };
@@ -1370,7 +1385,10 @@ async function attempt(it: Item): Promise<'ok' | 'retry' | Error> {
         )
       : { delivered: [], undelivered: [] };
     await delItem(it);
-    if (it.visible) await setStatus(it.cid, it.id, r.undelivered.length ? 'failed' : 'sent');
+    if (it.visible) {
+      perf.observe('send_ack', Date.now() - it.created); // EN-23 OB-3: tap Send → server 200
+      await setStatus(it.cid, it.id, r.undelivered.length ? 'failed' : 'sent');
+    }
     if (it.t !== 'profile.private' && !isReceipt(it.t) && it.t !== 'resync') sharePrivate(c).catch(() => {});
     return 'ok';
   } catch (e) {
@@ -1395,12 +1413,14 @@ async function attempt(it: Item): Promise<'ok' | 'retry' | Error> {
       if (!it.visible) await delItem(it);
       else {
         it.dead = true;
+        perf.count('outbox_gave_up');
         await putItem(it);
         await setStatus(it.cid, it.id, 'failed');
       }
       return 'ok'; // no longer blocks the chat's queue
     }
     it.next = Date.now() + backoff(it.tries);
+    perf.count('outbox_retry');
     await putItem(it);
     return 'retry';
   }

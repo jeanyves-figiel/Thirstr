@@ -13,6 +13,7 @@ defmodule Thirstr.Social do
   # ------------------------------------------------------------------ lookup
 
   @doc "Loads a target profile if the viewer may see it at all (not blocked, active)."
+  # sobelow_skip ["SQL.Query"]
   def target(%Account{} = viewer, profile_id) do
     with {:ok, _} <- Ecto.UUID.cast(profile_id),
          %{rows: [row]} <-

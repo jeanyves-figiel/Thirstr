@@ -672,6 +672,7 @@ defmodule ThirstrWeb.ExploreTest do
     |> recycle_authed()
     |> patch("/v1/me/settings", %{resurface_ok: true})
     |> json_response(200)
+
     assert card.()["resurface"] == true
     assert view.()["resurface"] == true
 

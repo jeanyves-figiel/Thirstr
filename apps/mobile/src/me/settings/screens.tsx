@@ -1,6 +1,7 @@
 import { mod } from '../../i18n/mod';
 import { mx as momentsTx } from '../../i18n/moments';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { mt } from '../../i18n/match';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 import { api, ApiError, clearSession, Me } from '../../api/client';
@@ -43,6 +44,7 @@ const hh = (h: number) => `${String(h).padStart(2, '0')}:00`;
 // S-67 Privacy & visibility (F-17 R-17.7, R-17.11; F-05 R-05.6).
 export function PrivacySettings() {
   const { me, setMe } = useSession();
+  const nav = useNavigation<{ navigate: (s: string) => void }>();
   const { st, put, err, setErr } = useSettings();
   const [loc, setLoc] = useState(false);
   const [ageDraft, setAgeDraft] = useState<[number, number] | null>(null);
@@ -126,6 +128,10 @@ export function PrivacySettings() {
           />
         </Group>
       )}
+      {/* F-24 R-24.30 (#338) */}
+      <Group>
+        <Row testID="privacy-ai" title={mt.settingsRow} sub={mt.settingsRowSub} left={<Icon.Spark size={18} />} onPress={() => nav.navigate('AiSettings')} />
+      </Group>
       <LocationSheet visible={loc} onClose={() => setLoc(false)} />
     </Page>
   );

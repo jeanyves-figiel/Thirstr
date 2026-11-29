@@ -33,6 +33,8 @@ class ThirstrAskModule : Module() {
     Events("onSpeech", "onSpeechEnd")
 
     AsyncFunction("engine") Coroutine { ->
+      // ML Kit GenAI needs API 26; the app allows 24 (plugins/with-genai-min-sdk.js) → grammar only.
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@Coroutine null
       try {
         if (model.checkStatus() == FeatureStatus.AVAILABLE) "nano" else null
       } catch (e: Exception) {
@@ -41,6 +43,7 @@ class ThirstrAskModule : Module() {
     }
 
     AsyncFunction("parse") Coroutine { text: String, instructions: String ->
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@Coroutine "{}"
       val prompt = "$instructions\n\nSearch: $text\nJSON:"
       val res = model.generateContent(
         generateContentRequest(TextPart(prompt)) {

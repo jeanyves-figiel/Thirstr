@@ -13,7 +13,8 @@ module.exports = ({ config }) => {
     ...config,
     // #168: TLS pinning of the API hosts to CA keys (plugins/with-cert-pinning.js).
     // #175: R8 keep rules so Room/WorkManager survive minified release builds.
-    plugins: [...(config.plugins ?? []), './plugins/with-cert-pinning', './plugins/with-proguard-rules'],
+    // #346: ML Kit GenAI (minSdk 26) allowed on the app's minSdk 24, calls guarded in ThirstrAskModule.
+    plugins: [...(config.plugins ?? []), './plugins/with-cert-pinning', './plugins/with-proguard-rules', './plugins/with-genai-min-sdk'],
     ios: {
       ...config.ios,
       // CI sets IOS_BUILD_NUMBER (run number + offset); TestFlight needs it to grow.

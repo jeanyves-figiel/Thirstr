@@ -6,6 +6,9 @@ When a build brings something people can see or use, also add a 2–4 line note 
 
 ## [Unreleased]
 
+### Specified
+- **Post-quantum readiness** (docs, #359, EN-24, [post-quantum.md](docs/spec/post-quantum.md), ADR-0002): audit of every algorithm in app, server and infra (symmetric parts already quantum-safe; MLS chats, device-link transfer and the Fly TLS edge use X25519 only = harvest-now-decrypt-later risk), hybrid plan PQ-01…PQ-09 (X-Wing MLS suite via ts-mls 2.x, hybrid device link, X25519MLKEM768 at the edge, OTP 28 + OpenSSL 3.5, crypto-agility ids everywhere, weekly PQ TLS probe, recovery/verification/passkey signature roadmap), performance budgets measured with `@noble/post-quantum`, owner picks D-28.
+
 ### Fixed
 - **Android release build** (app, #346 follow-up): the Android release APK no longer builds since Ask (F-24): ML Kit GenAI Prompt (Gemini Nano) declares minSdk 26 and the app's minSdk is 24, so the release manifest merge failed (device matrix 2026-11-29; PR CI only compiles the Kotlin modules, so it passed). New config plugin `plugins/with-genai-min-sdk.js` allows the two GenAI libraries on 24/25 (`tools:overrideLibrary`), and `ThirstrAsk` `engine`/`parse` return "no model" below API 26, so Android 7 phones use the phrase grammar. iOS unchanged.
 

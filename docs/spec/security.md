@@ -29,10 +29,12 @@ Method: STRIDE per asset + attacker profiles. Owner: security lead. Review befor
 ## Key management
 - Account root key: generated on device, stored in Secure Enclave/StrongBox; never leaves except as recovery phrase (user-held).
 - Device keys: per device, attested at registration (see Device attestation).
-- MLS: OpenMLS, ciphersuite `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`; key packages rotated; forward secrecy + post-compromise security via commits ≥ weekly.
+- MLS: ts-mls (beta; OpenMLS planned), ciphersuite `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` today, hybrid X-Wing suite planned (PQ-01); key packages rotated; forward secrecy + post-compromise security via commits ≥ weekly.
 - Media: per-file AES-256-GCM key in MLS message; album keys rotated on revoke.
 - Server secrets: Vault/sealed secrets; pepper for hashes in HSM-backed KMS (EU).
 - TLS 1.3 only, HSTS, certificate pinning in app (backup pins): API hosts pinned to CA public keys (ISRG Root X1/X2/YR/YE + backup GTS Root R1/R4), iOS `NSPinnedDomains`, Android `network_security_config` pin-set with expiration (#168, `apps/mobile/plugins/with-cert-pinning.js`, runbook `docs/runbooks/cert-pinning.md`).
+
+- **Post-quantum** (EN-24, #359): inventory, hybrid migration plan and crypto-agility rules in [post-quantum.md](post-quantum.md) / ADR-0002. All symmetric crypto is already quantum-safe; MLS, device link and the TLS edge key exchange are the harvest-now-decrypt-later risks.
 
 ## Device attestation (#25)
 - **iOS App Attest** (`@expo/app-integrity`, entitlement `com.apple.developer.devicecheck.appattest-environment = production`). After sign-in, on app start and on return to foreground, at most once per 24 h (retry after 6 h on failure), foreground only:

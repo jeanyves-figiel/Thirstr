@@ -14,6 +14,7 @@ Status: draft v0.1 · 2026-11-17 · Source of truth before any code. Product rat
 | ID | Spec |
 |---|---|
 | ADR-0001 | [Backend & client stack](adr/0001-stack.md) |
+| ADR-0002 | [Post-quantum cryptography](adr/0002-post-quantum.md) |
 | — | [Owner decisions](decisions.md) |
 | — | [Glossary](glossary.md) |
 | — | [Data model](data-model.md) |
@@ -21,6 +22,7 @@ Status: draft v0.1 · 2026-11-17 · Source of truth before any code. Product rat
 | — | [Screen inventory](screens.md) |
 | — | [Design system: tokens, copy, i18n, a11y](design-system.md) |
 | — | [Threat model & security plan](security.md) |
+| EN-24 | [Post-quantum readiness](post-quantum.md) |
 | — | [CI/CD, environments & operations](ops.md) |
 | — | [Scalability, message reliability & phone cache (review 2026-11-21)](scalability-and-reliability.md) |
 | — | [Scale-out design for 1M users (EN-03, #162)](scale-out-1m.md) |

@@ -1,0 +1,101 @@
+# Post-quantum readiness (EN-24)
+
+Status: **specified 2026-12-05, waiting for owner picks (D-28)** · Issue [#359](https://github.com/jeanyves-figiel/Thirstr/issues/359) · ADR [0002](adr/0002-post-quantum.md) · Threat model [security.md](security.md)
+
+## 1. Why now
+
+- **Harvest now, decrypt later (HNDL).** Anyone who records Thirstr traffic or copies stored ciphertext today (A2 hostile police, A6 server breach, A7 legal compulsion, a network tap) can decrypt it once a cryptographically relevant quantum computer (CRQC) exists. Thirstr data stays harmful for decades (orientation, location history, chats, private albums). Confidentiality must be fixed **before** a CRQC exists; signatures only need fixing before one is used against us.
+- **Regulators.** EU coordinated PQC roadmap (2025): start migrating by end 2026, high-risk systems by 2030. NIST IR 8547: quantum-vulnerable public-key algorithms deprecated 2030, disallowed 2035.
+- **Platforms moved.** iOS/iPadOS/macOS 26 offer hybrid `X25519MLKEM768` in every TLS 1.3 handshake. Android's Conscrypt (Mainline) offers it on up-to-date devices. Android 17 adds ML-DSA to Keystore. A dating app that leaks less than the OS default is not acceptable.
+
+Rule: **hybrid everywhere** (classical + post-quantum). The connection or message is safe if either half holds, so a flaw in young PQ code never makes us weaker than today.
+
+## 2. Inventory (audit 2026-12-05)
+
+| # | Area | Code | Algorithms today | Quantum risk | Priority |
+|---|---|---|---|---|---|
+| C1 | Chat E2EE (MLS) | `apps/mobile/src/chat/mls.ts`, ts-mls 1.6.4 | `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` (0x0001) | **HNDL**: X25519 HPKE protects key packages, Welcome and path secrets. Recover one → every message of that epoch. | P0 |
+| C2 | Chat media, albums, Moments keys, video check | `media.tsx`, `albums.ts`, `video.ts`, `VideoCheck.tsx` | AES-256-GCM per file; key sent inside MLS | **HNDL via C1** (blobs on Tigris are ciphertext; keys fall with MLS) | P0 (fixed by C1) |
+| C3 | Device link history transfer | `apps/mobile/src/chat/transfer.ts` | X25519 ephemeral + HKDF-SHA256 + AES-256-GCM | **HNDL**: ≤ 4 MiB of chat history crosses the server | P0 |
+| T1 | TLS edge (app ↔ Fly proxy) | Fly edge | TLS 1.3, **X25519 only** (Fly community thread 2026-12-03; proxy change announced) | **HNDL**: location, Explore, profiles, metadata | P0 (vendor) |
+| T2 | App TLS client | URLSession (iOS), OkHttp/Conscrypt (Android) | iOS 26+ offers X25519MLKEM768; Android when Conscrypt is current | none once T1 accepts it | P0 (verify) |
+| T3 | Server outbound TLS (APNs, FCM, SES, Tigris, Google Play Integrity, OIDC JWKS) | Finch/Req on OTP 27.1.2, OpenSSL 3.0 (Debian bookworm) | X25519 / P-256 | Medium: payloads are content-free (push) or ciphertext (media), email links are short-lived | P1 |
+| T4 | Fly private network 6PN (Postgres, Valkey, Erlang cluster) | Fly | WireGuard (Curve25519, no PSK) | Medium: needs a tap inside the provider network | P1 |
+| T5 | Postgres / Valkey client TLS | runtime config | inside 6PN | as T4 | P1 |
+| S1 | Recovery phrase sign-in | `server/lib/thirstr/recovery.ex`, `apps/mobile/src/auth/recovery.ts` | Ed25519 (seed from HKDF of the 128-bit phrase) | Forgery once a CRQC exists (public key is on the server) | P2 |
+| S2 | Verification credential | `server/lib/thirstr/verification.ex` | Chaum RSA-FDH 3072 / SHA-384 blind signature | Blindness is unconditional (stays private). Forging "verified" once a CRQC exists. | P2 |
+| S3 | Passkeys (app + `/admin`) | `auth/passkeys.ex`, Wax | ES256 (−7), RS256 (−257) | Forgery once a CRQC exists; authenticators decide | P3 (platform) |
+| S4 | App Attest, Play Integrity, Sign in with Apple / Google, APNs / FCM auth JWT, Web Push VAPID | vendor | ECDSA P-256, RSA | Vendor-owned | P3 (platform) |
+| S5 | Web Push payload | `web_push.ex` | none (empty payload) | none | — |
+| K1 | Access tokens | `Phoenix.Token` | HMAC-SHA256 | **safe** (Grover leaves 128-bit) | — |
+| K2 | Refresh tokens, magic links, challenges | random + SHA-256 | — | **safe** | — |
+| K3 | At rest: SQLCipher store, vault, sealed backup, chat backup, media cache, report/support AES-GCM, DB backups | AES-256-GCM, HKDF-SHA256 | — | **safe** | — |
+| K4 | Hashes (pepper, idempotency, spent tokens) | SHA-256 / HMAC | — | **safe** | — |
+
+Result: every symmetric part is already quantum-safe. The risk is concentrated in **3 key exchanges** (C1, C3, T1) that decide whether today's recordings stay private, plus a few signatures that matter only later.
+
+## 3. Requirements
+
+- **PQ-01 Hybrid MLS.** New chats use an X-Wing (X25519 + ML-KEM-768) MLS ciphersuite. Default target: `MLS_256_XWING_AES256GCM_SHA512_Ed25519` (ts-mls 2.x, code point 0xF00D, private-use range). Signatures stay Ed25519 (no HNDL risk; ML-DSA in MLS adds ~3.3 KB per signature and ~0.5 s per sign on low-end Android in pure JS). Option: full PQ with ML-DSA-65 (D-28 Q1).
+  - Key packages carry the suite. A phone publishes **both** a classical and an X-Wing key package until every active client is ≥ the PQ build; group creation uses X-Wing when every invitee has one, else classical (and marks the chat "upgrade pending").
+  - **Upgrade of existing chats** (D-28 Q2, default A): when both phones are on the PQ build, the next send in a classical chat makes a new X-Wing group with the same members (RFC 9420 ReInit when ts-mls supports it, else new group + `chat.upgraded` system message inside the old group). Local history stays; the old group is retired (keys deleted) after 7 days or when all members joined.
+  - Server: `mls_key_packages.cipher_suite smallint` (expand-only migration), claim API returns the best common suite, rejects unknown suites. Size limits raised: key package ≤ 4 KB, Welcome ≤ 64 KB.
+  - Codepoint watch: when IANA registers MLS PQ suites (IETF MLS WG drafts), add the registered suite as another accepted value; never reuse private-use code points across meanings.
+- **PQ-02 Hybrid device link.** `transfer.ts` v2: X-Wing (`@noble/post-quantum` `ml_kem768_x25519`) KEM replaces X25519 ECDH; same HKDF salt `thirstr-xfer-v2`; 6-digit code covers both public keys. v1 accepted for 30 days after release, then refused (418 `upgrade_required` on the old phone with "Update Thirstr on both phones").
+- **PQ-03 TLS edge.** All Thirstr hostnames (`api`, `staging`, `thirstr.fun`, `status`) negotiate `X25519MLKEM768` with clients that offer it. Default path (D-28 Q3 A): Fly proxy support (announced 2026-12-03), verified by PQ-07. Fallback B if not live by **2027-03-31**: Fly TCP passthrough with TLS terminated in Bandit (OTP ≥ 28 with hybrid groups, certificates via ACME in-app), or an EU PQ-capable front (Bunny/Cloudflare EU region) if passthrough costs > 10 % p95 latency.
+- **PQ-04 Clients offer PQ TLS.** iOS: nothing to do on iOS 26+ (URLSession); certificate pinning (`NSPinnedDomains`) unchanged (pins are CA keys, not key exchange). Android: keep platform Conscrypt; do **not** call Play Services `ProviderInstaller` (it replaces a newer Conscrypt with an older provider without PQ). The device matrix records the negotiated group per OS version.
+- **PQ-05 Server runtime.** Move build + runner to **OTP 28.x on Debian trixie (OpenSSL 3.5)**: `crypto` gets ML-KEM / ML-DSA (`crypto:encapsulate_key/2`, `mldsa65`), `ssl` gets ML-KEM groups. Outbound Finch pools list `x25519mlkem768` first when OTP ssl supports the hybrid group, else stay X25519 (no PQ-only fallback to providers that refuse it). Postgres/Valkey clients use TLS inside 6PN only if Fly does not ship PQ WireGuard (PSK) by the 2027 review (T4/T5).
+- **PQ-06 Crypto agility (now, no pick needed).** Every stored or transmitted crypto object names its algorithm and version: MLS suite (already), `transfer` v, sealed backup `v` (already `v: 1`), chat backup manifest `v`, recovery `alg`, verification issuer `kid` + `alg`, VAPID `kid`. Server keys in `server_keys` get `alg` + `created_at` + `retired_at`. A new algorithm = new value, never a silent change. Tests assert unknown versions are refused, not mis-parsed.
+- **PQ-07 PQ TLS probe.** Weekly GitHub Actions job (outside Fly, Go ≥ 1.24 client, curve list `X25519MLKEM768` only) against every Thirstr hostname; metric + console Health row "Post-quantum TLS: on/off per host"; on-call SEV4 if a host that had PQ loses it. Starts reporting "off" today, so we see the day Fly ships it.
+- **PQ-08 Recovery & verification signatures (later, before 2029).**
+  - Recovery: hybrid sign-in key = Ed25519 **and** ML-DSA-65 from the same HKDF tree (info `signin-pq`), server stores both public keys, verify both. Added at the next "Make new words" or silently at next app start (phone derives from the vault-held entropy only if the phrase is kept; else on next re-entry).
+  - Verification: keep RSA blind signatures (blindness is information-theoretic, a CRQC cannot unlink). Track standard PQ anonymous credentials (lattice blind signatures / ARC drafts); rotate issuer `kid` and switch when a standard exists. Credentials already expire after 12 months, so a switch completes in ≤ 12 months.
+- **PQ-09 Platform-owned signatures.** Passkeys: accept ML-DSA COSE algorithms (`draft-vitap-ml-dsa-webauthn`) in `pubKeyCredParams` once Wax + an authenticator support them; keep ES256 for older ones. App Attest, Play Integrity, Sign in with Apple/Google, APNs, FCM: follow the vendors; reviewed yearly.
+
+## 4. Performance & data budget (enterprise bar)
+
+Measured 2026-12-05, `@noble/post-quantum` 0.7.1, Node 22: JIT / **jitless** (stand-in for Hermes, no JIT):
+
+| Operation | JIT | jitless | When it runs |
+|---|---|---|---|
+| X-Wing keygen | 0.7 ms | 14 ms | per key package (batch of 50 in background, Wi-Fi + charging when possible) |
+| X-Wing encap / decap | 1.8 / 1.9 ms | 15 / 30 ms | per commit / Welcome, not per message |
+| ML-KEM-768 keygen / encap / decap | 0.4 / 0.5 / 0.6 ms | 12 / 13 / 16 ms | inside X-Wing |
+| ML-DSA-65 sign / verify | 9 / 1.6 ms | 134 / 66 ms | only if Q1 = full PQ |
+
+Sizes: X-Wing public key 1,216 B (vs 32), ciphertext 1,120 B (vs 32); ML-DSA-65 public key 1,952 B, signature 3,309 B (vs 32/64).
+
+Budgets (PQ-01 acceptance): text message size unchanged (symmetric ratchet); key package ≤ 4 KB; 1:1 chat creation adds ≤ 3 KB on the wire and ≤ 60 ms p95 on `android-low`; key package batch never on the UI thread; battery: no extra wake-ups (generation piggybacks on existing foreground/background windows). If `android-low` misses the budget, move ML-KEM to a native module (iOS CryptoKit ML-KEM on 26+, BoringSSL via JNI on Android) behind the same interface.
+
+## 5. Plan
+
+| Phase | What | Needs | Target |
+|---|---|---|---|
+| 0 | This spec, PQ-06 agility fields, PQ-07 probe | nothing | Dec 2026 |
+| 1 | PQ-01 hybrid MLS (ts-mls 1.6 → 2.x upgrade first, own PR), PQ-02 device link | D-28 Q1, Q2 | Jan 2027 |
+| 2 | PQ-03 edge (vendor) or fallback, PQ-04 device matrix check, PQ-05 OTP 28 / trixie | D-28 Q3 | Q1 2027 |
+| 3 | PQ-08 recovery hybrid, verification watch, PQ-09 passkeys | D-28 Q4 | 2027–2028 |
+| — | Yearly review of this file (owner: security lead), and before public launch (#23) | — | each Dec |
+
+## 6. User-facing
+
+- D-28 Q5: show it or not. Default: Chat › info "🔒 End-to-end encrypted · quantum-safe" line + a Help article; no marketing claims until PQ-01 **and** PQ-03 are live in prod.
+- No settings: PQ is always on; users cannot turn it off.
+
+## 7. Acceptance
+
+- AC-PQ.1 New 1:1 and group chats between PQ builds use the X-Wing suite (asserted in `apps/testbot` probe and unit tests).
+- AC-PQ.2 A classical chat upgrades within 1 send after both phones update; history is still readable; the old group's keys are deleted ≤ 7 days later.
+- AC-PQ.3 A recorded device-link transfer cannot be decrypted with the X25519 secret alone (unit test with the ML-KEM half zeroed).
+- AC-PQ.4 PQ-07 reports `X25519MLKEM768` for every Thirstr hostname.
+- AC-PQ.5 Device matrix shows the PQ group on iOS 26 and Android with current Conscrypt.
+- AC-PQ.6 Budgets in §4 hold on `android-low` and `ios-old`.
+- AC-PQ.7 Unknown algorithm/version values are refused everywhere (PQ-06 tests).
+
+## Sources
+- Apple, [Prepare your network for quantum-secure encryption in TLS](https://support.apple.com/en-gb/122756)
+- Fly community, [Post-quantum TLS (X25519MLKEM768) on fly-proxy?](https://community.fly.io/t/post-quantum-tls-x25519mlkem768-on-fly-proxy/29240) (2026-12-03)
+- Google, [Implementing post-quantum cryptography in Android](https://blog.google/security/security-for-the-quantum-era-implementing-post-quantum-cryptography-in-android/)
+- Erlang/OTP [28.1 README](https://erlang.org/download/OTP-28.1.README.md) (OTP-19552, OTP-19657: ML-KEM / ML-DSA), [28.4](https://www.erlang.org/news/184) (SSH mlkem768x25519)
+- ts-mls 2.0.0 README (X-Wing and ML-KEM suites), `@noble/post-quantum` 0.7.1
+- IETF [draft-ietf-tls-ecdhe-mlkem](https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/), [draft-vitap-ml-dsa-webauthn](https://www.ietf.org/archive/id/draft-vitap-ml-dsa-webauthn-04.txt)

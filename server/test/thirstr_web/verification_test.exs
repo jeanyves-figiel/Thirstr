@@ -46,6 +46,9 @@ defmodule ThirstrWeb.VerificationTest do
 
     assert length(steps) == 3
     refute "blink" in steps
+    # EN-24 PQ-06: the key names its algorithm and id
+    assert %{"alg" => "rsa-fdh-3072-sha384", "kid" => kid} = key
+    assert kid =~ ~r/^[0-9a-f]{16}$/
     token = :crypto.strong_rand_bytes(32)
     {blinded, r, n} = blind(token, key)
 

@@ -27,6 +27,8 @@ defmodule Thirstr.Verification do
   @max_fails 3
   @cooldown 24 * 3600
   @bits 3072
+  # EN-24 PQ-06: algorithm id sent with the key; the app refuses one it does not know.
+  @alg "rsa-fdh-3072-sha384"
 
   # ------------------------------------------------------------------ challenge
 
@@ -42,7 +44,14 @@ defmodule Thirstr.Verification do
          nonce: nonce,
          steps: steps,
          expires_in: @nonce_ttl,
-         key: %{n: Base.url_encode64(n, padding: false), e: e, bits: @bits, hash: "SHA-384"}
+         key: %{
+           n: Base.url_encode64(n, padding: false),
+           e: e,
+           bits: @bits,
+           hash: "SHA-384",
+           alg: @alg,
+           kid: kid(n)
+         }
        }}
     end
   end
@@ -194,6 +203,9 @@ defmodule Thirstr.Verification do
 
   defp pad(bin, _), do: bin
 
+  @doc "Key id: first 8 bytes of SHA-256(modulus), hex. Changes when the issuer key is replaced."
+  def kid(n), do: :crypto.hash(:sha256, n) |> binary_part(0, 8) |> Base.encode16(case: :lower)
+
   @doc "{modulus bytes, e} of the issuer key."
   def public_key do
     {n, e, _d} = private_key()
@@ -223,8 +235,8 @@ defmodule Thirstr.Verification do
           der = :public_key.der_encode(:RSAPrivateKey, key)
 
           Repo.query!(
-            "INSERT INTO server_keys (name, der, created_at) VALUES ('verify_rsa', $1, now()) ON CONFLICT DO NOTHING",
-            [der]
+            "INSERT INTO server_keys (name, der, alg, created_at) VALUES ('verify_rsa', $1, $2, now()) ON CONFLICT DO NOTHING",
+            [der, @alg]
           )
 
           [[der]] = Repo.query!("SELECT der FROM server_keys WHERE name = 'verify_rsa'").rows

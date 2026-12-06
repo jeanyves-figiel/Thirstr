@@ -89,7 +89,7 @@ defmodule Thirstr.WebPush do
         {_, pem} = JOSE.JWK.generate_key({:ec, "P-256"}) |> JOSE.JWK.to_pem()
 
         Repo.query!(
-          "INSERT INTO server_keys (name, der, created_at) VALUES ('vapid', $1, now()) ON CONFLICT DO NOTHING",
+          "INSERT INTO server_keys (name, der, alg, created_at) VALUES ('vapid', $1, 'es256', now()) ON CONFLICT DO NOTHING",
           [pem]
         )
 

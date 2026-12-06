@@ -34,9 +34,10 @@ POST creates accept `Idempotency-Key: <8–64 of [A-Za-z0-9_-]>` (signed-in only
 | POST | /account/pause · /account/resume | |
 | GET | /account/export | → 200 archive JSON to the device (beta-build-plan › B4d); 3/day |
 | POST | /auth/recovery/options | {} → {challenge_id, challenge}; TTL 120 s (R-01.7, #25) |
-| POST | /auth/recovery | {challenge_id, public_key, signature, platform} (Ed25519 over `"thirstr-recovery:" ‖ challenge`) → tokens; signs out every other device; 401 `recovery_invalid`; 5 per 10 min per IP |
-| GET | /me/recovery | → {on, since, backup_at} |
-| PUT | /me/recovery | {public_key} → {on: true, …}; replaces the old key and deletes the old backup; 409 `key_in_use` |
+| POST | /auth/recovery | {challenge_id, public_key, signature, pq_signature?, platform} (Ed25519 over `"thirstr-recovery:" ‖ challenge`; `pq_signature` = ML-DSA-65 over the same message, required when the key has `pq_public_key`, EN-24 PQ-08) → tokens; signs out every other device; 401 `recovery_invalid`; 5 per 10 min per IP |
+| GET | /me/recovery | → {on, since, backup_at, pq} (`pq`: ML-DSA-65 half registered) |
+| PUT | /me/recovery | {public_key, pq_public_key?} → {on: true, …}; replaces the old key and deletes the old backup; 409 `key_in_use`; `pq_public_key` 1952 B base64url else 422 |
+| PUT | /me/recovery/pq | {pq_public_key} → {on, …, pq: true}; adds the ML-DSA-65 half once (backup kept); 409 `recovery_off` / `pq_key_set` (EN-24 PQ-08) |
 | DELETE | /me/recovery | → 204; deletes key and sealed backup |
 | GET · PUT | /me/recovery/vault | → {vault, updated_at} · {vault (base64 AES-256-GCM, ≤ 1 MB)} → {on, since, backup_at}; 404 none, 409 `recovery_off`; PUT 30/day |
 | GET | /me/backup | → {on, bytes, segments, updated_at, quota} (F-01 R-01.15, #146); 404 none |

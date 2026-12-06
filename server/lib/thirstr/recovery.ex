@@ -5,6 +5,11 @@ defmodule Thirstr.Recovery do
   The phone turns 12 BIP-39 words into an Ed25519 sign-in key and an AES vault key. We store only
   the Ed25519 public key and the vault ciphertext; we never see the words or either secret key.
   Sign-in = Ed25519 signature over `"thirstr-recovery:" <> challenge` (single use, 120 s).
+
+  EN-24 PQ-08 (D-28 Q4): hybrid. The phone also derives an ML-DSA-65 key (from the vault key, so
+  phones with the words on already can add it without asking for them) and we store its public
+  key. Once an account has one, sign-in needs **both** signatures over the same message: safe while
+  either Ed25519 or ML-DSA holds, so a future quantum computer that forges Ed25519 is not enough.
   """
   import Ecto.Query
   alias Thirstr.{Accounts, Repo, Valkey}
@@ -22,6 +27,7 @@ defmodule Thirstr.Recovery do
 
     schema "account_recovery" do
       field :public_key, :binary
+      field :pq_public_key, :binary
       field :vault, :binary
       field :vault_updated_at, :utc_datetime_usec
       timestamps()
@@ -30,22 +36,26 @@ defmodule Thirstr.Recovery do
 
   def status(%Account{id: id}) do
     case Repo.get(Key, id) do
-      nil -> %{on: false, since: nil, backup_at: nil}
-      k -> %{on: true, since: k.inserted_at, backup_at: k.vault_updated_at}
+      nil -> %{on: false, since: nil, backup_at: nil, pq: false}
+      k -> %{on: true, since: k.inserted_at, backup_at: k.vault_updated_at, pq: !!k.pq_public_key}
     end
   end
 
   @doc "Turn on or make new words: replaces the key and drops the old backup."
-  def put_key(%Account{id: id} = a, %{"public_key" => pk}) do
-    case unb64(pk) do
-      {:ok, <<_::binary-32>> = pub} ->
+  def put_key(%Account{id: id} = a, %{"public_key" => pk} = p) do
+    case {unb64(pk), pq_key(p["pq_public_key"])} do
+      {_, :error} ->
+        {:error, {:validation, %{pq_public_key: ["must be 1952 bytes"]}}}
+
+      {{:ok, <<_::binary-32>> = pub}, {:ok, pq}} ->
         # R-01.15: the chat backup was sealed with the old words; the phone uploads a new one.
         Thirstr.ChatBackup.delete(a)
 
-        Repo.insert!(%Key{account_id: id, public_key: pub},
+        Repo.insert!(%Key{account_id: id, public_key: pub, pq_public_key: pq},
           on_conflict: [
             set: [
               public_key: pub,
+              pq_public_key: pq,
               vault: nil,
               vault_updated_at: nil,
               inserted_at: DateTime.utc_now(),
@@ -57,7 +67,7 @@ defmodule Thirstr.Recovery do
 
         {:ok, status(a)}
 
-      {:ok, _} ->
+      {{:ok, _}, _} ->
         {:error, {:validation, %{public_key: ["must be 32 bytes"]}}}
 
       _ ->
@@ -68,6 +78,44 @@ defmodule Thirstr.Recovery do
   end
 
   def put_key(_, _), do: {:error, {:validation, %{public_key: ["required"]}}}
+
+  @doc """
+  PQ-08 upgrade: adds the ML-DSA-65 public key to recovery that is already on (no new words, the
+  backup stays). Only once: a key that already has one is changed by "Make new words" (put_key).
+  """
+  def put_pq_key(%Account{id: id} = a, %{"pq_public_key" => v}) do
+    with {:ok, pq} when is_binary(pq) <- pq_key(v),
+         {1, _} <-
+           Repo.update_all(
+             from(k in Key, where: k.account_id == ^id and is_nil(k.pq_public_key)),
+             set: [pq_public_key: pq, updated_at: DateTime.utc_now()]
+           ) do
+      {:ok, status(a)}
+    else
+      {0, _} ->
+        case Repo.get(Key, id) do
+          nil -> {:error, {:conflict_code, "recovery_off", "Turn on the recovery phrase first"}}
+          _ -> {:error, {:conflict_code, "pq_key_set", "Make new words to change it"}}
+        end
+
+      _ ->
+        {:error, {:validation, %{pq_public_key: ["must be 1952 bytes"]}}}
+    end
+  end
+
+  def put_pq_key(_, _), do: {:error, {:validation, %{pq_public_key: ["required"]}}}
+
+  # nil → {:ok, nil} (Ed25519-only key, older app); 1952 raw bytes → {:ok, key}; else :error
+  defp pq_key(nil), do: {:ok, nil}
+
+  defp pq_key(v) do
+    size = Thirstr.PQ.mldsa65_sizes().public_key
+
+    case unb64(v) do
+      {:ok, <<_::binary-size(size)>> = k} -> {:ok, k}
+      _ -> :error
+    end
+  end
 
   def delete(%Account{id: id} = a) do
     Thirstr.ChatBackup.delete(a)
@@ -112,17 +160,15 @@ defmodule Thirstr.Recovery do
   end
 
   @doc "Verifies the signature; returns the account. Every failure is the same error."
-  def verify(%{"challenge_id" => cid, "public_key" => pk, "signature" => sig})
+  def verify(%{"challenge_id" => cid, "public_key" => pk, "signature" => sig} = p)
       when is_binary(cid) do
     with c when is_binary(c) <- Valkey.take_term("recov:" <> cid),
+         msg = @prefix <> Base.url_encode64(c, padding: false),
          {:ok, <<_::binary-32>> = pub} <- unb64(pk),
          {:ok, <<_::binary-64>> = s} <- unb64(sig),
-         %Key{account_id: aid} <- Repo.get_by(Key, public_key: pub),
-         true <-
-           :crypto.verify(:eddsa, :none, @prefix <> Base.url_encode64(c, padding: false), s, [
-             pub,
-             :ed25519
-           ]),
+         %Key{account_id: aid} = key <- Repo.get_by(Key, public_key: pub),
+         true <- :crypto.verify(:eddsa, :none, msg, s, [pub, :ed25519]),
+         true <- pq_ok?(key, msg, p["pq_signature"]),
          %Account{} = a <- Accounts.get_account(aid) do
       {:ok, a}
     else
@@ -131,6 +177,18 @@ defmodule Thirstr.Recovery do
   end
 
   def verify(_), do: {:error, :recovery_invalid}
+
+  # PQ-08: a key with an ML-DSA half needs its signature too (hybrid AND); Ed25519-only keys don't.
+  defp pq_ok?(%Key{pq_public_key: nil}, _msg, _sig), do: true
+
+  defp pq_ok?(%Key{pq_public_key: pq}, msg, sig) when is_binary(sig) do
+    case unb64(sig) do
+      {:ok, s} -> Thirstr.PQ.verify_mldsa65(msg, s, pq)
+      _ -> false
+    end
+  end
+
+  defp pq_ok?(_, _, _), do: false
 
   @doc "After a recovery sign-in: every other device of the account is signed out (lost or stolen)."
   def sign_out_others(%Account{id: aid}, keep_device_id) do

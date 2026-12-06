@@ -3,15 +3,20 @@
 //   info "signin" → Ed25519 seed (only the public key goes to the server)
 //   info "vault"  → AES-256-GCM key for the sealed backup (kept in the Keychain to update it)
 // The words and the sign-in key are never stored anywhere.
+// EN-24 PQ-08 (D-28 Q4): hybrid sign-in. ML-DSA-65 key from HKDF-SHA256(vault key, salt
+// "thirstr-recovery-v2", info "signin-pq"); sign-in sends both signatures over the same message and
+// the server needs both once it has the ML-DSA public key. Derived from the vault key (not the words)
+// so phones that already have the words on add it at the next start without asking for them.
 import { gcm } from '@noble/ciphers/aes.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { entropyToMnemonic, mnemonicToEntropy, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
-import { api, platform, saveSession, Session } from '../api/client';
+import { api, ApiError, platform, saveSession, Session } from '../api/client';
 import { concat, fromB64, fromUtf8, hex, rand, toB64, utf8 } from '../chat/bytes';
 import { kv } from '../chat/kv';
 
@@ -44,6 +49,12 @@ export function wordsProblem(words: string[]): { notWord: number } | 'checksum' 
   if (bad >= 0) return { notWord: bad + 1 };
   if (words.filter((w) => w.trim()).length < 12) return null;
   return valid(words) ? null : 'checksum';
+}
+
+const SALT_PQ = utf8('thirstr-recovery-v2');
+/** ML-DSA-65 sign-in key (PQ-08), from the vault key. */
+export function pqKeys(vaultKey: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array } {
+  return ml_dsa65.keygen(hkdf(sha256, vaultKey, SALT_PQ, utf8('signin-pq'), 32));
 }
 
 export function deriveKeys(words: string[]): Keys {
@@ -125,10 +136,34 @@ export async function backupNow(opts: { force?: boolean; now?: number } = {}): P
   return true;
 }
 
+/**
+ * PQ-08 upgrade, once per phone: recovery that was turned on before the hybrid key gets its
+ * ML-DSA-65 half (no new words, the backup stays). Returns true when the server now has it.
+ */
+export async function upgradePq(): Promise<boolean> {
+  if (await kv.get<boolean>('recovery:pq')) return true;
+  const k = await secure.get(VAULT_KEY);
+  if (!k) return false;
+  const st = await api<{ on: boolean; pq?: boolean }>('GET', '/me/recovery');
+  if (!st.on) return false;
+  if (!st.pq) {
+    try {
+      await api('PUT', '/me/recovery/pq', { pq_public_key: b64u(pqKeys(fromB64(k)).publicKey) });
+    } catch (e) {
+      // 409 pq_key_set: another phone of this account added it first; that's done too
+      if (!(e instanceof ApiError && e.code === 'pq_key_set')) throw e;
+    }
+  }
+  await kv.set('recovery:pq', true);
+  return true;
+}
+
 let running: Promise<unknown> | null = null;
 /** App start / foreground: quiet, single-flight, never throws. */
 export function backupIfDue() {
-  running ??= backupNow()
+  running ??= upgradePq()
+    .catch(() => false)
+    .then(() => backupNow())
     .catch(() => false)
     .finally(() => (running = null));
   return running;
@@ -137,9 +172,11 @@ export function backupIfDue() {
 /** Setup or "Make new words": registers the public key, keeps the vault key, uploads the first backup. */
 export async function turnOn(words: string[]) {
   const keys = deriveKeys(words);
-  await api('PUT', '/me/recovery', { public_key: b64u(keys.publicKey) });
+  const pq = pqKeys(keys.vaultKey);
+  await api('PUT', '/me/recovery', { public_key: b64u(keys.publicKey), pq_public_key: b64u(pq.publicKey) });
   await secure.set(VAULT_KEY, toB64(keys.vaultKey));
   await kv.set('recovery:last', null);
+  await kv.set('recovery:pq', true);
   await backupNow({ force: true }).catch(() => false);
 }
 
@@ -147,6 +184,7 @@ export async function turnOff() {
   await api('DELETE', '/me/recovery');
   await secure.del(VAULT_KEY);
   await kv.set('recovery:last', null);
+  await kv.set('recovery:pq', null);
 }
 
 export type Restored = { albums: number; notes: number; favorites: number; friends: number; backupAt: string | null };
@@ -155,8 +193,10 @@ export type Restored = { albums: number; notes: number; favorites: number; frien
 export async function signInWithWords(words: string[]): Promise<{ me: Session['account']; restored: Restored | null }> {
   const keys = deriveKeys(words);
   const { challenge_id, challenge } = await api<{ challenge_id: string; challenge: string }>('POST', '/auth/recovery/options', {});
-  const sig = ed25519.sign(utf8('thirstr-recovery:' + challenge), keys.secretKey);
-  const s = await api<Session>('POST', '/auth/recovery', { challenge_id, public_key: b64u(keys.publicKey), signature: b64u(sig), platform });
+  const msg = utf8('thirstr-recovery:' + challenge);
+  const sig = ed25519.sign(msg, keys.secretKey);
+  const pqSig = ml_dsa65.sign(msg, pqKeys(keys.vaultKey).secretKey);
+  const s = await api<Session>('POST', '/auth/recovery', { challenge_id, public_key: b64u(keys.publicKey), signature: b64u(sig), pq_signature: b64u(pqSig), platform });
   const me = await saveSession(s);
   await secure.set(VAULT_KEY, toB64(keys.vaultKey));
   let restored: Restored | null = null;

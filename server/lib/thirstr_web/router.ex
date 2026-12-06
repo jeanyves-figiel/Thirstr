@@ -443,6 +443,7 @@ defmodule ThirstrWeb.Router do
       get "/me/recovery", AccountDataController, :recovery_status
       put "/me/recovery", AccountDataController, :recovery_put
       delete "/me/recovery", AccountDataController, :recovery_delete
+      put "/me/recovery/pq", AccountDataController, :recovery_pq
       get "/me/recovery/vault", AccountDataController, :vault_get
       put "/me/recovery/vault", AccountDataController, :vault_put
       # R-01.15 opt-in chat backup (#146)

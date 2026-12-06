@@ -7,12 +7,18 @@ defmodule Thirstr.PQ do
   them, so a wrong base image fails closed (sign-in refused), never open.
   """
 
-  @doc "True when this runtime has ML-DSA-65 and ML-KEM-768."
-  def available? do
-    pks = :crypto.supports(:public_keys)
-    :mldsa65 in pks and :mlkem768 in pks
+  @doc "True when this runtime has ML-DSA-65 (signatures) and ML-KEM-768 (key exchange)."
+  def available?, do: :mldsa65 in supports(:public_keys) and :mlkem768 in supports(:kems)
+
+  @doc "What OTP crypto reports (for the health check and test failures)."
+  def info,
+    do: %{lib: :crypto.info_lib(), public_keys: supports(:public_keys), kems: supports(:kems)}
+
+  # `kems` exists from OTP 28.1 on; older runtimes raise
+  defp supports(kind) do
+    :crypto.supports(kind)
   rescue
-    _ -> false
+    _ -> []
   end
 
   @mldsa65_pub 1952

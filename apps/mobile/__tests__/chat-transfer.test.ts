@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
+import * as X from '../src/chat/transfer';
+
 // F-01 R-01.14 (#146): chat history to a new phone. Both phones run in one process against an
 // in-memory fake of the relay; the "server" only ever sees sealed chunks.
 type T = { id: string; sent: number; acked: number; bytes: number; total: number | null; chunks: Map<number, number> };
@@ -81,8 +83,6 @@ jest.mock('../src/api/client', () => {
   return { ok: true, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) };
 };
 
-import * as X from '../src/chat/transfer';
-
 const conv = (id: string) => ({ id, name: id, ttl: 'never' });
 const msg = (id: string, extra: object = {}) => ({ id, from: 'them', at: Date.now() - 1000, p: { t: 'text', text: 'hi ' + id }, status: 'read', raw: 'secret', ...extra });
 
@@ -149,5 +149,51 @@ describe('#146 phone-to-phone transfer (R-01.14)', () => {
     const c = (await X.chunks(p, false).next()).value!;
     const box = X.seal(X.sessionKey(o, X.newKeys().pub), 'x1', 0, c);
     expect(() => X.open(X.sessionKey(o, X.newKeys().pub), 'x1', 0, box)).toThrow();
+  });
+
+  // EN-24 PQ-02: post-quantum (X-Wing) transfer
+  it('v2: the new phone\'s X-Wing key is in the code; dropping it shows another code', () => {
+    const o = X.newKeys();
+    const n = X.newKeys(true);
+    expect(n.kem!.pub.length).toBeGreaterThan(1600); // 1216 B base64url
+    expect(X.matchCode(o.pub, n.pub, n.kem!.pub)).not.toBe(X.matchCode(o.pub, n.pub));
+    expect(X.matchCode(o.pub, n.pub, n.kem!.pub)).not.toBe(X.matchCode(o.pub, n.pub, X.newKeys(true).kem!.pub));
+  });
+
+  it('v2: moves everything with X-Wing boxes, readable only with the KEM secret and the ECDH half', async () => {
+    const o = X.newKeys();
+    const n = X.newKeys(true);
+    X.expect(n, o.pub);
+    const states: string[] = [];
+    const ctl = X.send({ linkCode: 'ABCD1234', keys: o, peerPub: n.pub, peerKem: n.kem!.pub, plan: await X.plan('all'), withMedia: true, onProgress: (p) => states.push(p.state) });
+    const got = await X.receive(() => {}, () => true);
+    await ctl.done;
+    expect(states.at(-1)).toBe('done');
+    expect(got?.messages).toBe(4);
+    expect(got?.media).toBe(1);
+    const objs = [...mockSrv.objects.values()];
+    expect(objs.length).toBeGreaterThan(0);
+    for (const box of objs) expect(new TextDecoder().decode(box.slice(0, 4))).toBe('TXv2');
+
+    // A box sealed v2 starts with the magic; the classical key alone (what a quantum attacker
+    // could rebuild from the X25519 halves) does not open it, nor does a wrong KEM secret.
+    const p = await X.plan('all');
+    const c = (await X.chunks(p, false).next()).value!;
+    const sl = X.sealer(o, n.pub, n.kem!.pub);
+    expect(sl.v).toBe(2);
+    const box = X.seal(sl, 't2', 0, c);
+    expect(new TextDecoder().decode(box.slice(0, 4))).toBe('TXv2');
+    expect(X.open(X.sessionKey(n, o.pub), 't2', 0, box, { mine: n, oldPub: o.pub }).rows).toEqual(c.rows);
+    expect(() => X.open(X.sessionKey(n, o.pub), 't2', 0, box)).toThrow();
+    const other = { ...n, kem: X.newKeys(true).kem };
+    expect(() => X.open(X.sessionKey(n, o.pub), 't2', 0, box, { mine: other, oldPub: o.pub })).toThrow();
+  });
+
+  it('v2 receiver still opens v1 boxes from an older app', async () => {
+    const o = X.newKeys();
+    const n = X.newKeys(true);
+    const c = (await X.chunks(await X.plan('all'), false).next()).value!;
+    const box = X.seal(X.sealer(o, n.pub), 't1', 0, c);
+    expect(X.open(X.sessionKey(n, o.pub), 't1', 0, box, { mine: n, oldPub: o.pub }).rows).toEqual(c.rows);
   });
 });

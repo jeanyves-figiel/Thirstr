@@ -53,7 +53,13 @@ defmodule Thirstr.DeviceLink do
   def status(%Account{} = a, code) do
     case get(code) do
       %{account: id} = s when id == a.id ->
-        {:ok, %{state: s.state, platform: s[:platform], xfer_pub: s[:xfer_new]}}
+        {:ok,
+         %{
+           state: s.state,
+           platform: s[:platform],
+           xfer_pub: s[:xfer_new],
+           xfer_kem: s[:xfer_kem]
+         }}
 
       _ ->
         {:error, :not_found}
@@ -119,7 +125,9 @@ defmodule Thirstr.DeviceLink do
             state: "claimed",
             claim: hash(claim),
             platform: platform,
-            xfer_new: pub(p["xfer_pub"])
+            xfer_new: pub(p["xfer_pub"]),
+            # EN-24 PQ-02: the new phone's one-time X-Wing public key (post-quantum transfer, v2).
+            xfer_kem: kem(p["xfer_kem"])
           })
         )
 
@@ -173,6 +181,17 @@ defmodule Thirstr.DeviceLink do
   end
 
   defp pub(_), do: nil
+
+  # X-Wing (X25519 + ML-KEM-768) public key: exactly 1216 bytes, base64url without padding.
+  @kem_bytes 1216
+  defp kem(v) when is_binary(v) and byte_size(v) <= 1700 do
+    case Base.url_decode64(v, padding: false) do
+      {:ok, <<_::binary-size(@kem_bytes)>>} -> v
+      _ -> nil
+    end
+  end
+
+  defp kem(_), do: nil
 
   defp key(code), do: "dlink:" <> String.upcase(code)
   defp hash(s), do: :crypto.hash(:sha256, s)

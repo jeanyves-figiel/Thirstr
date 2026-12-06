@@ -32,9 +32,10 @@ export function LinkDeviceScreen({ onDone, onBack }: { onDone: (me: Me) => void;
     setWaiting(true);
     try {
       // R-01.14: one-time key for the chat transfer; both phones show the same 6-digit code.
-      const keys = X.newKeys();
-      const r = await api<{ claim: string; xfer_pub?: string | null }>('POST', '/auth/device-link', { code: c, platform, xfer_pub: keys.pub });
-      if (r.xfer_pub) setMatch(X.matchCode(r.xfer_pub, keys.pub));
+      // EN-24 PQ-02: plus a one-time X-Wing key so a recording of the transfer stays sealed (post-quantum).
+      const keys = X.newKeys(true);
+      const r = await api<{ claim: string; xfer_pub?: string | null }>('POST', '/auth/device-link', { code: c, platform, xfer_pub: keys.pub, xfer_kem: keys.kem!.pub });
+      if (r.xfer_pub) setMatch(X.matchCode(r.xfer_pub, keys.pub, keys.kem!.pub));
       for (let i = 0; i < 60 && alive.current; i++) {
         await new Promise((res) => setTimeout(res, 2000));
         const s = await api<Session | { state: string }>('POST', '/auth/device-link', { code: c, claim: r.claim });

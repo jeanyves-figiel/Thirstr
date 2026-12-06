@@ -16,29 +16,39 @@ defmodule Thirstr.Chat do
   @retention_d 30
   @new_contact_per_h 30
   @kinds ~w(welcome commit app)
+  # EN-24 PQ-01: accepted MLS ciphersuites. 1 = MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+  # 0xF00D = MLS_256_XWING_AES256GCM_SHA512_Ed25519 (private-use code point, ts-mls 2.x).
+  @classic 1
+  @pq 0xF00D
+  @suites [@classic, @pq]
 
   # ------------------------------------------------------------------ key packages
 
-  @doc "Device uploads key packages for one of its profiles (R-07 edge case: top-up each launch)."
+  @doc """
+  Device uploads key packages for one of its profiles (R-07 edge case: top-up each launch).
+  Each package's ciphersuite is read from its wire header (PQ-01); unknown suites are refused.
+  `last_resort` is one package or a list (one per suite); it replaces the last resort of its suite.
+  """
   def upload_key_packages(%Account{} = a, device_id, %{"profile_id" => pid} = params) do
     packages = List.wrap(params["key_packages"])
-    last_resort = params["last_resort"]
 
     with {:ok, _} <- own_profile(a, pid),
          {:ok, kps} <- decode_all(packages),
-         {:ok, lr} <- decode_opt(last_resort),
+         {:ok, lrs} <- decode_lr(params["last_resort"]),
+         {:ok, kps} <- with_suites(kps, :key_packages),
+         {:ok, lrs} <- with_suites(lrs, :last_resort),
          :ok <- cap_check(pid, device_id, length(kps)) do
       now = DateTime.utc_now()
-      rows = Enum.map(kps, &kp_row(pid, device_id, &1, false, now))
+      rows = Enum.map(kps, fn {bin, s} -> kp_row(pid, device_id, bin, s, false, now) end)
       Repo.insert_all("mls_key_packages", rows)
 
-      if lr do
+      for {lr, s} <- Enum.uniq_by(lrs, &elem(&1, 1)) do
         Repo.query!(
-          "DELETE FROM mls_key_packages WHERE profile_id = $1 AND device_id = $2 AND last_resort",
-          [dump(pid), dump(device_id)]
+          "DELETE FROM mls_key_packages WHERE profile_id = $1 AND device_id = $2 AND last_resort AND cipher_suite = $3",
+          [dump(pid), dump(device_id), s]
         )
 
-        Repo.insert_all("mls_key_packages", [kp_row(pid, device_id, lr, true, now)])
+        Repo.insert_all("mls_key_packages", [kp_row(pid, device_id, lr, s, true, now)])
       end
 
       {:ok, key_package_counts(a, device_id)}
@@ -48,14 +58,33 @@ defmodule Thirstr.Chat do
   def upload_key_packages(_, _, _),
     do: {:error, {:validation, %{profile_id: ["can't be blank"]}}}
 
-  defp kp_row(pid, device_id, bin, last_resort, now),
+  defp kp_row(pid, device_id, bin, suite, last_resort, now),
     do: %{
       profile_id: dump(pid),
       device_id: dump(device_id),
       key_package: bin,
+      cipher_suite: suite,
       last_resort: last_resort,
       created_at: now
     }
+
+  @doc """
+  Ciphersuite of an MLSMessage-wrapped key package (RFC 9420 §6, §10): version 1, wireformat 5
+  (mls_key_package), KeyPackage version 1, then the suite. Anything else → :error.
+  """
+  def kp_suite(<<1::16, 5::16, 1::16, suite::16, _::binary>>) when suite in @suites,
+    do: {:ok, suite}
+
+  def kp_suite(_), do: :error
+
+  defp with_suites(bins, field) do
+    Enum.reduce_while(bins, {:ok, []}, fn b, {:ok, acc} ->
+      case kp_suite(b) do
+        {:ok, s} -> {:cont, {:ok, acc ++ [{b, s}]}}
+        :error -> {:halt, {:error, {:validation, %{field => ["unsupported ciphersuite"]}}}}
+      end
+    end)
+  end
 
   defp cap_check(pid, device_id, n) do
     %{rows: [[c]]} =
@@ -69,24 +98,38 @@ defmodule Thirstr.Chat do
       else: {:error, {:validation, %{key_packages: ["max #{@kp_cap} per device"]}}}
   end
 
-  @doc "Unused key packages per own profile on this device: %{profile_id => count}."
+  @doc """
+  Unused key packages per own profile on this device. `count`/`last_resort` are the classical
+  suite (what older apps read); `pq` the X-Wing suite (PQ-01).
+  """
   def key_package_counts(%Account{} = a, device_id) do
     Repo.query!(
       """
-      SELECT p.id::text, count(k.id) FILTER (WHERE NOT k.last_resort), bool_or(k.last_resort)
+      SELECT p.id::text,
+        count(k.id) FILTER (WHERE NOT k.last_resort AND k.cipher_suite = $3),
+        coalesce(bool_or(k.last_resort AND k.cipher_suite = $3), false),
+        count(k.id) FILTER (WHERE NOT k.last_resort AND k.cipher_suite = $4),
+        coalesce(bool_or(k.last_resort AND k.cipher_suite = $4), false)
       FROM profiles p LEFT JOIN mls_key_packages k ON k.profile_id = p.id AND k.device_id = $2
       WHERE p.account_id = $1 GROUP BY p.id
       """,
-      [dump(a.id), dump(device_id)]
+      [dump(a.id), dump(device_id), @classic, @pq]
     ).rows
-    |> Map.new(fn [pid, c, lr] -> {pid, %{count: c, last_resort: lr == true}} end)
+    |> Map.new(fn [pid, c, lr, pc, plr] ->
+      {pid, %{count: c, last_resort: lr, pq: %{count: pc, last_resort: plr}}}
+    end)
   end
 
   @doc """
   Claims one key package per device of `to_profile` so `from_profile` can add it to a group.
   Single-use packages are deleted; the last-resort one is reused (RFC 9420 §16.8).
+
+  PQ-01 `suites` (preference order, default [1] = what older apps can read): the first suite every
+  device of the profile has a package for is claimed for all of them, so one profile never mixes
+  suites. If none covers every device, the last listed suite is claimed from the devices that have
+  it, unless `strict` (then :unavailable, nothing claimed): used by chat upgrades.
   """
-  def claim_key_packages(%Account{} = a, from_pid, to_pid, context \\ nil) do
+  def claim_key_packages(%Account{} = a, from_pid, to_pid, context \\ nil, opts \\ []) do
     with {:ok, _} <- own_profile(a, from_pid),
          {:ok, t} <- Social.target(a, to_pid),
          :ok <- probe_fence(a, to_pid),
@@ -95,15 +138,27 @@ defmodule Thirstr.Chat do
              do: :ok,
              else: first_contact_ok(a, from_pid, to_pid)
            ) do
-      devices =
+      have =
         Repo.query!(
-          "SELECT DISTINCT device_id FROM mls_key_packages WHERE profile_id = $1",
+          "SELECT device_id, array_agg(DISTINCT cipher_suite) FROM mls_key_packages WHERE profile_id = $1 GROUP BY device_id",
           [dump(t.id)]
         ).rows
 
+      suites = Keyword.get(opts, :suites, [@classic])
+
+      every =
+        Enum.find(suites, fn s -> have != [] and Enum.all?(have, fn [_, ss] -> s in ss end) end)
+
+      {suite, devices} =
+        cond do
+          every -> {every, Enum.map(have, &hd/1)}
+          Keyword.get(opts, :strict, false) -> {nil, []}
+          true -> {List.last(suites), for([d, ss] <- have, List.last(suites) in ss, do: d)}
+        end
+
       kps =
-        Enum.flat_map(devices, fn [d] ->
-          case claim_one(t.id, d) do
+        Enum.flat_map(devices, fn d ->
+          case claim_one(t.id, d, suite) do
             nil -> []
             kp -> [kp]
           end
@@ -115,15 +170,15 @@ defmodule Thirstr.Chat do
     end
   end
 
-  defp claim_one(pid, device) do
+  defp claim_one(pid, device, suite) do
     Repo.transaction(fn ->
       case Repo.query!(
              """
              SELECT id, key_package, last_resort FROM mls_key_packages
-             WHERE profile_id = $1 AND device_id = $2
+             WHERE profile_id = $1 AND device_id = $2 AND cipher_suite = $3
              ORDER BY last_resort, id LIMIT 1 FOR UPDATE SKIP LOCKED
              """,
-             [dump(pid), device]
+             [dump(pid), device, suite]
            ).rows do
         [[id, kp, lr]] ->
           unless lr, do: Repo.query!("DELETE FROM mls_key_packages WHERE id = $1", [id])
@@ -131,7 +186,8 @@ defmodule Thirstr.Chat do
           %{
             id: id,
             device_id: Ecto.UUID.cast!(device),
-            key_package: Base.encode64(kp)
+            key_package: Base.encode64(kp),
+            suite: suite
           }
 
         [] ->
@@ -908,8 +964,19 @@ defmodule Thirstr.Chat do
 
   defp decode_all(_), do: {:error, {:validation, %{key_packages: ["max 100 per upload"]}}}
 
-  defp decode_opt(nil), do: {:ok, nil}
-  defp decode_opt(b), do: decode_b64(b, 4096, :last_resort)
+  defp decode_lr(nil), do: {:ok, []}
+  defp decode_lr(b) when is_binary(b), do: decode_lr([b])
+
+  defp decode_lr(list) when is_list(list) and length(list) <= 2 do
+    Enum.reduce_while(list, {:ok, []}, fn b, {:ok, acc} ->
+      case decode_b64(b, 4096, :last_resort) do
+        {:ok, bin} -> {:cont, {:ok, acc ++ [bin]}}
+        e -> {:halt, e}
+      end
+    end)
+  end
+
+  defp decode_lr(_), do: {:error, {:validation, %{last_resort: ["invalid"]}}}
 
   defp decode_b64(s, max, field) when is_binary(s) do
     case Base.decode64(s) do

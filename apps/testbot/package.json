@@ -14,6 +14,8 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
+    "@hpke/hybridkem-x-wing": "0.7.1",
+    "@hpke/ml-kem": "0.3.1",
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",

@@ -6,6 +6,9 @@ When a build brings something people can see or use, also add a 2–4 line note 
 
 ## [Unreleased]
 
+### Security
+- **Post-quantum chats (hybrid X-Wing MLS)** (app + server + test bots, #359, EN-24 PQ-01, D-28 Q1/Q2): new 1:1 and group chats use MLS ciphersuite 0xF00D `MLS_256_XWING_AES256GCM_SHA512_Ed25519` (X25519 + ML-KEM-768 key exchange, AES-256-GCM, SHA-512) whenever every phone in the chat has the new app; otherwise they stay on the classical suite. Existing 1:1 chats move to X-Wing at the next send once both phones are updated (new group with the same phones, history stays on the phone, the old group's keys are deleted 7 days later; retried at most daily while a phone is on an older app). Phones now publish 12 X-Wing key packages (~2.7 KB each) next to the 30 classical ones. Server: key packages carry their suite (read from the package, unknown suites refused; migration `kp_cipher_suite`, expand-only), `GET /mls/keypackages` adds `pq` counts, claim takes `suites` (preference) + `strict` and returns `suite`; `last_resort` may be a list (one per suite). Older apps keep getting classical packages only. Signatures stay Ed25519 (decision card pending on ML-DSA). The chat probe now checks that a new chat is X-Wing. Babel config for Jest dynamic imports; `@hpke/hybridkem-x-wing` 0.7.1, `@hpke/ml-kem` 0.3.1 added.
+
 ### Added
 - **Weekly post-quantum TLS check** (ops, #359, EN-24 PQ-07): new workflow **Post-quantum TLS** (Mondays + on demand) checks from outside Fly whether `api`, `staging`, `thirstr.fun` and `status` negotiate hybrid post-quantum TLS (X25519MLKEM768). Job summary per host; one quiet push the day Fly turns it on, a SEV4 push (`pq-tls-lost`, new runbook entry) if a host loses it. Go probe with unit tests against local PQ / classical / down servers.
 

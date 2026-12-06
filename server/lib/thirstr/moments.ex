@@ -477,7 +477,7 @@ defmodule Thirstr.Moments do
     lens = Thirstr.Explore.lens(mode)
 
     with {:ok, t} <- Social.target(viewer, profile_id),
-         true <- t.account_id == viewer.id or can_see_poster?(viewer, t) || {:error, :not_found},
+         true <- (t.account_id == viewer.id or can_see_poster?(viewer, t)) || {:error, :not_found},
          [_ | _] = rows <- visible_rows(viewer, [t.id], [lens], t.account_id == viewer.id) do
       seen = seen_ids(viewer, Enum.map(rows, & &1.id))
 

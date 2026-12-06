@@ -798,7 +798,7 @@ defmodule ThirstrWeb.ModController do
              ]
            ),
          true <-
-           actor != "admin" or DateTime.diff(DateTime.utc_now(), at) >= @cooling_s ||
+           (actor != "admin" or DateTime.diff(DateTime.utc_now(), at) >= @cooling_s) ||
              {:error, :cooling},
          :ok <- Moderation.decide_appeal(id, d, "admin", reason) do
       audit(conn.assigns.admin, "appeal_" <> d, id, String.slice(reason, 0, 200))

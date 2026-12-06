@@ -6,6 +6,9 @@ When a build brings something people can see or use, also add a 2–4 line note 
 
 ## [Unreleased]
 
+### Changed
+- **Server runtime: Elixir 1.19.7, Erlang/OTP 28.5, Debian trixie (OpenSSL 3.5)** (server + CI, #359, EN-24 PQ-05): the release image, DEV image and CI move off OTP 27 / bookworm so the server has ML-DSA and ML-KEM (post-quantum signatures and key exchange) in `crypto`. The CI server job now compiles and tests inside the same `hexpm/elixir` trixie image as the release. New `Thirstr.PQ` (fails closed when the runtime lacks them) with a cross-implementation test vector from the app's ML-DSA library. Six files reformatted by the 1.19 formatter; no behaviour change.
+
 ### Security
 - **Post-quantum chat transfer to a new phone** (app + server, #359, EN-24 PQ-02): when you link a new phone, it now also sends a one-time X-Wing key (X25519 + ML-KEM-768). The old phone seals the chat history with a key from both the usual X25519 exchange and X-Wing, so a recording of the transfer stays private even against a future quantum computer. The 6-digit check code includes the new key, so tampering shows different codes. Server relays `xfer_kem` (exactly 1216 bytes, else dropped). Older apps keep working with the previous format.
 

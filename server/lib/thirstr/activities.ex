@@ -160,7 +160,7 @@ defmodule Thirstr.Activities do
            check(String.length(place) <= 80 and clean?(place), :place_text, "max 80 characters"),
          :ok <-
            check(
-             s && DateTime.diff(s, now) > -1800 and DateTime.diff(s, now) < 14 * 86_400,
+             (s && DateTime.diff(s, now) > -1800) and DateTime.diff(s, now) < 14 * 86_400,
              :starts_at,
              "within the next 14 days"
            ),

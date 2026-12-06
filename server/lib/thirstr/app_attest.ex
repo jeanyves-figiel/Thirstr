@@ -32,8 +32,7 @@ defmodule Thirstr.AppAttest do
             "fmt" => "apple-appattest",
             "attStmt" => %{"x5c" => [leaf | inter]},
             "authData" => auth
-          },
-          ""} <-
+          }, ""} <-
            safe_decode(attestation),
          leaf = bytes(leaf),
          chain = Enum.map(inter, &bytes/1),

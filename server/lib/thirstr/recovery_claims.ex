@@ -209,8 +209,8 @@ defmodule Thirstr.RecoveryClaims do
 
     methods =
       [
-        method != "email" and not is_nil(a.email_hash) && "email",
-        method not in ~w(apple google) and not is_nil(a.auth_oidc_hash) && "apple_google",
+        (method != "email" and not is_nil(a.email_hash)) && "email",
+        (method not in ~w(apple google) and not is_nil(a.auth_oidc_hash)) && "apple_google",
         "recovery_phrase"
       ]
       |> Enum.filter(& &1)
@@ -259,7 +259,7 @@ defmodule Thirstr.RecoveryClaims do
 
     %{
       id: id,
-      state: if(state == "holding" and ends && past?(ends), do: "ready", else: state),
+      state: if((state == "holding" and ends) && past?(ends), do: "ready", else: state),
       hold_ends_at: ends,
       attempts_left: max(0, @max_attempts - attempts),
       method: method

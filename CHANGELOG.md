@@ -6,6 +6,9 @@ When a build brings something people can see or use, also add a 2–4 line note 
 
 ## [Unreleased]
 
+### Changed
+- **Chat encryption library ts-mls 1.6 → 2.0** (app + test bots, #359, EN-24 Phase 1): the MLS code moves to the 2.x API (needed for post-quantum suites). Chats saved by the old version are converted once when first opened (`decodeClientStateV1`) and saved in the 2.x format (`2:` prefix); nothing is lost and no new keys are needed. Key material that a step used up is now zeroed at once. New credential check: only well-formed Thirstr identities can join a chat. `@noble/*` 2.4.0, `@noble/post-quantum` 0.7.1 added. Same ciphersuite as before; no visible change.
+
 ### Specified
 - **Post-quantum readiness** (docs, #359, EN-24, [post-quantum.md](docs/spec/post-quantum.md), ADR-0002): audit of every algorithm in app, server and infra (symmetric parts already quantum-safe; MLS chats, device-link transfer and the Fly TLS edge use X25519 only = harvest-now-decrypt-later risk), hybrid plan PQ-01…PQ-09 (X-Wing MLS suite via ts-mls 2.x, hybrid device link, X25519MLKEM768 at the edge, OTP 28 + OpenSSL 3.5, crypto-agility ids everywhere, weekly PQ TLS probe, recovery/verification/passkey signature roadmap), performance budgets measured with `@noble/post-quantum`, owner picks D-28.
 

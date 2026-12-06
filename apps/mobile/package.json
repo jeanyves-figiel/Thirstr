@@ -8,9 +8,10 @@
     "@expo/app-integrity": "^58.0.2",
     "@expo/metro-runtime": "~58.0.17",
     "@maplibre/maplibre-react-native": "^11.5.1",
-    "@noble/ciphers": "^2.1.1",
-    "@noble/curves": "^2.0.1",
-    "@noble/hashes": "^2.0.1",
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "@noble/post-quantum": "^0.7.1",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-community/netinfo": "12.0.1",
     "@react-navigation/bottom-tabs": "^7.22.0",
@@ -64,7 +65,7 @@
     "react-native-web": "~0.21.4",
     "react-native-worklets": "0.13.0",
     "toqr": "^0.1.1",
-    "ts-mls": "^1.6.4"
+    "ts-mls": "^2.0.0"
   },
   "devDependencies": {
     "@testing-library/react-native": "^14.1.0",

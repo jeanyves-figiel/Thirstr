@@ -17,12 +17,29 @@ defmodule ThirstrWeb.ChatController do
     do: json(conn, %{counts: Chat.key_package_counts(a(conn), d(conn)), device_id: d(conn)})
 
   def claim_key_packages(conn, %{"from_profile_id" => from, "to_profile_id" => to} = p) do
-    with {:ok, kps} <- Chat.claim_key_packages(a(conn), from, to, p["context"]),
+    with {:ok, opts} <- claim_opts(p),
+         {:ok, kps} <- Chat.claim_key_packages(a(conn), from, to, p["context"], opts),
          do: json(conn, %{key_packages: kps})
   end
 
   def claim_key_packages(_, _),
     do: {:error, {:validation, %{to_profile_id: ["can't be blank"]}}}
+
+  # EN-24 PQ-01: `suites` = preference list of MLS ciphersuite ids (max 4), `strict` = all devices or none.
+  defp claim_opts(p) do
+    case p["suites"] do
+      nil ->
+        {:ok, [strict: p["strict"] == true]}
+
+      l when is_list(l) and l != [] and length(l) <= 4 ->
+        if Enum.all?(l, &is_integer/1),
+          do: {:ok, [suites: l, strict: p["strict"] == true]},
+          else: {:error, {:validation, %{suites: ["invalid"]}}}
+
+      _ ->
+        {:error, {:validation, %{suites: ["invalid"]}}}
+    end
+  end
 
   def send_messages(conn, params) do
     with {:ok, res} <- Chat.send(a(conn), d(conn), params), do: json(conn, res)

@@ -57,9 +57,14 @@ async function http(method: string, p: string, body?: unknown, headers: Record<s
 }
 const api = (s: Sess, method: string, p: string, body?: unknown) => http(method, p, body, { authorization: 'Bearer ' + s.access_token });
 
+/** EN-24 PQ-01: the probe uses the X-Wing suite wherever the server reports X-Wing counts (AC-PQ.1). */
+let pqServer = false;
+
 async function keyPackages(role: string, s: Sess, profile: string) {
   as(role);
-  const kp = toB64((await mls.newKeyPackage({ p: profile, d: s.device_id })).wire);
+  const r = await api(s, 'GET', '/mls/keypackages');
+  pqServer = !!r?.counts?.[profile]?.pq;
+  const kp = toB64((await mls.newKeyPackage({ p: profile, d: s.device_id }, pqServer ? mls.PQ : mls.CLASSIC)).wire);
   await api(s, 'POST', '/mls/keypackages', { profile_id: profile, key_packages: [kp], reset: true });
 }
 
@@ -116,8 +121,9 @@ async function run() {
   try {
     // A starts the chat: claim B's two devices, welcome both.
     as('a');
-    const claimed = await api(a, 'POST', '/mls/keypackages/claim', { from_profile_id: A.profile_id, to_profile_id: B.profile_id });
+    const claimed = await api(a, 'POST', '/mls/keypackages/claim', { from_profile_id: A.profile_id, to_profile_id: B.profile_id, suites: [mls.PQ, mls.CLASSIC] });
     const g = await mls.createWith({ p: A.profile_id, d: a.device_id }, claimed.key_packages.map((k: object) => ({ ...k, profile: B.profile_id })));
+    if (pqServer && g.suite !== mls.PQ) throw new StepError('send', `chat suite ${g.suite}, expected X-Wing`);
     await api(a, 'POST', '/mls/messages', { from_profile_id: A.profile_id, group_id: toB64(g.gid), envelopes: g.envelopes });
 
     // B1 joins from the welcome it gets on the socket.

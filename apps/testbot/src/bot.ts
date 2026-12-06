@@ -19,6 +19,8 @@ const KEY = process.env.TESTBOT_KEY ?? '';
 const POLL_MS = Number(process.env.BOT_POLL_MS ?? 20_000);
 const KP_TARGET = 30;
 const KP_MIN = 15;
+const PQ_TARGET = 6;
+const PQ_MIN = 3;
 const STUCK_MS = 10 * 60_000;
 const H = 3600_000;
 const SCENE_MS = Number(process.env.BOT_SCENE_MS ?? 60_000);
@@ -34,7 +36,7 @@ export function blobsOf(p: Payload): string[] | undefined {
   if (p.t === 'album.grant') return (p.items as { blob: string }[]).map((i) => i.blob);
   return undefined;
 }
-type Claimed = { id: number; device_id: string; key_package: string; profile: string };
+type Claimed = { id: number; device_id: string; key_package: string; profile: string; suite?: number };
 type AlbumItem = { blob: string; key: string; iv: string; mime: string };
 
 export const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
@@ -340,38 +342,61 @@ export class Bot {
   // ---------------------------------------------------------------- keys & groups
 
   async ensureKeyPackages() {
-    const r = await this.api<{ counts: Record<string, { count: number; last_resort: boolean }>; device_id: string }>('GET', '/mls/keypackages');
+    type C = { count: number; last_resort: boolean };
+    const r = await this.api<{ counts: Record<string, C & { pq?: C }>; device_id: string }>('GET', '/mls/keypackages');
     this.device = r.device_id;
     const counts = r.counts[this.me] ?? { count: 0, last_resort: false };
-    if (counts.count >= KP_MIN && counts.last_resort) return;
+    // EN-24 PQ-01: X-Wing packages too (only where the server reports them), so bot chats test the PQ suite.
+    const pq = counts.pq;
+    const needQ = !!pq && (pq.count < PQ_MIN || !pq.last_resort);
+    if (counts.count >= KP_MIN && counts.last_resort && !needQ) return;
     const me = { p: this.me, d: this.device };
     const fresh: string[] = [];
-    for (let i = counts.count; i < KP_TARGET; i++) fresh.push(toB64((await locked(() => mls.newKeyPackage(me))).wire));
-    let lastResort: string | undefined;
-    if (!counts.last_resort) {
-      const lr = await locked(() => mls.newKeyPackage(me));
-      await kv.set('kp:lastresort:' + this.me, lr.ref);
-      lastResort = toB64(lr.wire);
-    }
-    await this.api('POST', '/mls/keypackages', { profile_id: this.me, key_packages: fresh, last_resort: lastResort });
+    const lastResort: string[] = [];
+    const top = async (s: mls.SuiteId, c: C, target: number, key: string) => {
+      for (let i = c.count; i < target; i++) fresh.push(toB64((await locked(() => mls.newKeyPackage(me, s))).wire));
+      if (!c.last_resort) {
+        const lr = await locked(() => mls.newKeyPackage(me, s));
+        await kv.set(key, lr.ref);
+        lastResort.push(toB64(lr.wire));
+      }
+    };
+    if (counts.count < KP_MIN || !counts.last_resort) await top(mls.CLASSIC, counts, KP_TARGET, 'kp:lastresort:' + this.me);
+    if (needQ) await top(mls.PQ, pq, PQ_TARGET, 'kp:lastresort:pq:' + this.me);
+    await this.api('POST', '/mls/keypackages', { profile_id: this.me, key_packages: fresh, last_resort: lastResort.length ? lastResort : undefined });
     this.say('key packages topped up', fresh.length);
   }
 
   getConv = async (peer: string): Promise<Conv> => (await this.get<Conv>('conv:' + peer)) ?? { gids: [], s: initialState(this.p.lang, this.p.settings?.read_receipts !== false) };
   putConv = (peer: string, c: Conv) => this.set('conv:' + peer, c);
 
-  async claim(peer: string, ctx?: string): Promise<Claimed[]> {
-    const r = await this.api<{ key_packages: { id: number; device_id: string; key_package: string }[] }>('POST', '/mls/keypackages/claim', {
+  async claim(peer: string, ctx?: string, suites: number[] = [mls.PQ, mls.CLASSIC], strict = false): Promise<Claimed[]> {
+    const r = await this.api<{ key_packages: { id: number; device_id: string; key_package: string; suite?: number }[] }>('POST', '/mls/keypackages/claim', {
       from_profile_id: this.me,
       to_profile_id: peer,
       context: ctx,
+      suites,
+      ...(strict ? { strict } : {}),
     });
     return r.key_packages.map((k) => ({ ...k, profile: peer }));
   }
 
+  /** One suite for a new group: X-Wing if every profile has it, else classical (as the app does). */
+  async claimMany(want: string[], ctx: string): Promise<Claimed[]> {
+    const got = await Promise.all(want.map((p) => this.claim(p, ctx).catch(() => [] as Claimed[])));
+    if (got.flat().every((k) => k.suite === mls.PQ)) return got.flat();
+    return (await Promise.all(got.map((ks, i) => (ks[0]?.suite === mls.PQ ? this.claim(want[i], ctx, [mls.CLASSIC]).catch(() => [] as Claimed[]) : ks)))).flat();
+  }
+
   async ensureGroup(peer: string): Promise<string> {
     const c = await this.getConv(peer);
-    for (const g of c.gids) if (await mls.load(g)) return g;
+    let first: string | null = null;
+    for (const g of c.gids) {
+      const s = await mls.suiteOf(g);
+      if (s === mls.PQ) return g; // PQ-01: X-Wing group first
+      if (s !== null && !first) first = g;
+    }
+    if (first) return first;
     const claimed = await this.claim(peer);
     const g = await mls.createWith({ p: this.me, d: this.device }, claimed);
     await this.api('POST', '/mls/messages', { from_profile_id: this.me, group_id: toB64(g.gid), envelopes: g.envelopes });
@@ -386,7 +411,7 @@ export class Bot {
     return locked(async () => {
       const g = await this.get<{ gid: string; title: string }>('grp:' + ctx);
       if (!g) {
-        const claimed = (await Promise.all(want.map((p) => this.claim(p, ctx).catch(() => [] as Claimed[])))).flat();
+        const claimed = await this.claimMany(want, ctx);
         if (!claimed.length) return;
         const r = await mls.createWith({ p: this.me, d: this.device }, claimed, ctx);
         await this.api('POST', '/mls/messages', { from_profile_id: this.me, group_id: toB64(r.gid), context: ctx, envelopes: r.envelopes });
@@ -400,9 +425,11 @@ export class Bot {
       const inGroup = new Set(mls.members(state).map((m) => m.p));
       const fresh = want.filter((p) => !inGroup.has(p));
       if (!fresh.length) return;
-      const claimed = (await Promise.all(fresh.map((p) => this.claim(p, ctx).catch(() => [] as Claimed[])))).flat();
+      const suite = mls.stateSuite(state);
+      const claimed = (await Promise.all(fresh.map((p) => this.claim(p, ctx, [suite], suite === mls.PQ).catch(() => [] as Claimed[])))).flat();
       if (!claimed.length) return;
       const r = await mls.addMembers(g.gid, claimed, ctx);
+      if (!r) return;
       const commits = r.before
         .filter((m) => !(m.p === this.me && m.d === this.device))
         .map((m) => ({ to_profile_id: m.p, to_device_id: m.d, kind: 'commit', ciphertext: toB64(r.commit) }));

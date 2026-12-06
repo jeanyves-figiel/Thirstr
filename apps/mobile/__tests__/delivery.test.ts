@@ -74,7 +74,8 @@ type Env = { to_profile_id: string; to_device_id: string; kind: string; cipherte
 type Queued = { id: number; to_profile_id: string; from_profile_id: string; group_id: string; kind: string; ciphertext: string; at: string };
 
 class Srv {
-  kps = new Map<string, { id: number; device_id: string; key_package: string }[]>();
+  kps = new Map<string, { id: number; device_id: string; key_package: string; suite?: number }[]>();
+  claims: { suites?: number[]; strict?: boolean }[] = [];
   queue: Queued[] = [];
   keys = new Map<string, unknown>();
   posts: { client_id?: string; envelopes: Env[]; blobs?: string[] }[] = [];
@@ -101,9 +102,15 @@ class Srv {
     if (key === 'POST /mls/keypackages') return { counts: {}, device_id: 'da' };
     if (key === 'GET /profiles/pb') return { display_name: 'Bob', age: 30, photos: [], verified: true };
     if (key === 'POST /mls/keypackages/claim') {
-      const k = this.kps.get(body.to_profile_id)?.shift();
-      if (!k) throw new ApiError(409, 'unavailable');
-      return { key_packages: [k] };
+      // PQ-01: first listed suite the (single) device has; `strict` = listed suites only.
+      this.claims.push({ suites: body.suites, strict: body.strict });
+      const list = this.kps.get(body.to_profile_id) ?? [];
+      const suites: number[] = body.suites ?? [1];
+      const s = suites.find((x) => list.some((k) => (k.suite ?? 1) === x));
+      const i = list.findIndex((k) => (k.suite ?? 1) === s);
+      if (i < 0) throw new ApiError(409, 'unavailable');
+      const [k] = list.splice(i, 1);
+      return { key_packages: [{ ...k, suite: k.suite ?? 1 }] };
     }
     if (key === 'POST /mls/messages') {
       this.posts.push(body);
@@ -185,10 +192,11 @@ function bobDevice() {
   return {
     got,
     /** Uploads one key package to the fake server. */
-    publish: as(async () => {
-      const kp = await mls.newKeyPackage(self);
-      srv.kps.set('pb', [...(srv.kps.get('pb') ?? []), { id: srv.kps.size + 1, device_id: 'db', key_package: bytes.toB64(kp.wire) }]);
+    publish: as(async (suite: 1 | 0xf00d = 1) => {
+      const kp = await mls.newKeyPackage(self, suite);
+      srv.kps.set('pb', [...(srv.kps.get('pb') ?? []), { id: srv.kps.size + 1, device_id: 'db', key_package: bytes.toB64(kp.wire), suite }]);
     }),
+    suiteOf: as(async (gid: string) => mls.suiteOf(gid)),
     /** Pulls and processes Bob's queue in server order; returns decrypted payloads. */
     pull: as(async () => {
       const mine = srv.queue.filter((q) => devOf(q.to_profile_id) === 'db');
@@ -545,5 +553,67 @@ describe('#115 friends travel only inside the E2EE chat (R-07.36)', () => {
     engines.push(again.E);
     expect(again.P.isFav('pb')).toBe(true);
     expect(again.E.getConv(cid)!.starred).toBeUndefined();
+  }, 60000);
+});
+
+describe('EN-24 PQ-01 X-Wing chats', () => {
+  it('AC-PQ.1: a new chat with a PQ phone is X-Wing from the start', async () => {
+    const bob = bobDevice();
+    await bob.publish(0xf00d);
+    await bob.publish(1);
+    const a = await launch();
+    engines.push(a.E);
+    const cid = (await a.E.openConv('pa', 'pb')).id;
+    await a.E.send(cid, { t: 'text', text: 'hey' });
+    expect(srv.claims[0].suites).toEqual([0xf00d, 1]);
+    const gid = a.E.getConv(cid)!.groups[0];
+    expect(a.E.getConv(cid)!.pqg).toEqual([gid]);
+    expect(texts((await bob.pull()).map((p) => ({ p })) as never)).toEqual(['hey']);
+    expect(await bob.suiteOf(gid)).toBe(0xf00d);
+  }, 60000);
+
+  it('AC-PQ.2: a classical chat moves to X-Wing at the next send; old group still opens, retires after 7 days', async () => {
+    const { E, cid, bob } = await open1to1();
+    await E.send(cid, { t: 'text', text: 'one' });
+    const old = E.getConv(cid)!.groups[0];
+    expect(E.getConv(cid)!.pqg).toBeUndefined();
+    await bob.pull();
+
+    // Bob's phone has no X-Wing yet: no upgrade, and no new attempt within a day.
+    await E.send(cid, { t: 'text', text: 'two' });
+    expect(E.getConv(cid)!.groups).toEqual([old]);
+    const tries = srv.claims.length;
+    await bob.publish(0xf00d);
+    await E.send(cid, { t: 'text', text: 'three' });
+    expect(srv.claims.length).toBe(tries);
+
+    // A day later Bob is on the PQ build: next send upgrades.
+    const t0 = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(t0 + 25 * 3600_000);
+    try {
+      await E.send(cid, { t: 'text', text: 'four' });
+      const c = E.getConv(cid)!;
+      expect(c.groups).toHaveLength(2);
+      expect(c.groups[1]).toBe(old);
+      expect(c.pqg).toEqual([c.groups[0]]);
+      expect(c.upAt).toBe(t0 + 25 * 3600_000);
+      const got = await bob.pull();
+      expect(got.filter((x) => x.t === 'text').map((x) => x.text)).toEqual(['one', 'two', 'three', 'four']);
+      expect(await bob.suiteOf(c.groups[0])).toBe(0xf00d);
+
+      // Bob (older state) still writes on the old group: Alice reads it.
+      await bob.say(old, { t: 'text', text: 'from old' });
+      await E.pull();
+      expect(texts(await E.messages(cid))).toContain('from old');
+
+      // 7 days after the upgrade the classical group is forgotten at the next start.
+      E.stop();
+      now.mockReturnValue(t0 + 25 * 3600_000 + 7 * 24 * 3600_000 + 1);
+      const again = await launch();
+      engines.push(again.E);
+      expect(again.E.getConv(cid)!.groups).toEqual([c.groups[0]]);
+    } finally {
+      now.mockRestore();
+    }
   }, 60000);
 });

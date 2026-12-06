@@ -46,7 +46,7 @@ defmodule ThirstrWeb.ProbeTest do
     as(conn, tb)
     |> post("/v1/mls/keypackages", %{
       profile_id: b["profile_id"],
-      key_packages: [Base.encode64("kp")]
+      key_packages: [Base.encode64(<<1::16, 5::16, 1::16, 1::16, "kp">>)]
     })
     |> json_response(200)
 

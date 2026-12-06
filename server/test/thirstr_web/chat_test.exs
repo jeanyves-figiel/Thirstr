@@ -23,21 +23,30 @@ defmodule ThirstrWeb.ChatTest do
 
   defp b64(s), do: Base.encode64(s)
 
-  defp upload(u, n, lr \\ "LR") do
+  # MLSMessage(KeyPackage) header: version 1, wireformat 5, KeyPackage version 1, ciphersuite.
+  defp kp(body, suite \\ 1), do: <<1::16, 5::16, 1::16, suite::16>> <> body
+
+  defp body(b64),
+    do: b64 |> Base.decode64!() |> binary_part(8, byte_size(Base.decode64!(b64)) - 8)
+
+  defp upload(u, n, lr \\ "LR", suite \\ 1) do
     u.c
     |> recycle_authed()
     |> post("/v1/mls/keypackages", %{
       profile_id: u.pid,
-      key_packages: Enum.map(1..n, &b64("kp-#{u.pid}-#{&1}")),
-      last_resort: lr && b64(lr <> u.pid)
+      key_packages: Enum.map(1..n, &b64(kp("kp-#{u.pid}-#{&1}-#{suite}", suite))),
+      last_resort: lr && b64(kp(lr <> u.pid, suite))
     })
   end
 
-  defp claim(from, to),
+  defp claim(from, to, extra \\ %{}),
     do:
       from.c
       |> recycle_authed()
-      |> post("/v1/mls/keypackages/claim", %{from_profile_id: from.pid, to_profile_id: to.pid})
+      |> post(
+        "/v1/mls/keypackages/claim",
+        Map.merge(%{from_profile_id: from.pid, to_profile_id: to.pid}, extra)
+      )
 
   defp send_msg(from, to, kind \\ "app", ct \\ "ciphertext") do
     from.c
@@ -56,7 +65,12 @@ defmodule ThirstrWeb.ChatTest do
 
   test "key packages: single-use consumed, last resort reused", %{alice: a, bob: b} do
     assert %{"counts" => counts} = upload(b, 1) |> json_response(200)
-    assert counts[b.pid] == %{"count" => 1, "last_resort" => true}
+
+    assert counts[b.pid] == %{
+             "count" => 1,
+             "last_resort" => true,
+             "pq" => %{"count" => 0, "last_resort" => false}
+           }
 
     # the client builds its MLS identity {profile, device} from this device_id
     assert %{"counts" => %{}, "device_id" => dev} =
@@ -65,17 +79,73 @@ defmodule ThirstrWeb.ChatTest do
     assert dev == b.dev
 
     [k1] = claim(a, b) |> json_response(200) |> Map.fetch!("key_packages")
-    assert Base.decode64!(k1["key_package"]) == "kp-#{b.pid}-1"
+    assert body(k1["key_package"]) == "kp-#{b.pid}-1-1"
     assert k1["device_id"] == b.dev
 
     [k2] = claim(a, b) |> json_response(200) |> Map.fetch!("key_packages")
-    assert Base.decode64!(k2["key_package"]) == "LR" <> b.pid
+    assert body(k2["key_package"]) == "LR" <> b.pid
     [k3] = claim(a, b) |> json_response(200) |> Map.fetch!("key_packages")
     assert k3["key_package"] == k2["key_package"]
   end
 
   test "no key packages → unavailable", %{alice: a, bob: b} do
     assert claim(a, b) |> json_response(409)
+  end
+
+  @tag ac: "AC-PQ.1"
+  test "PQ-01: suite read from the package, best common suite claimed, unknown refused",
+       %{alice: a, bob: b} do
+    # unknown suite / not a key package → refused
+    for bad <- [kp("x", 0xF017), "not-mls"] do
+      assert b.c
+             |> recycle_authed()
+             |> post("/v1/mls/keypackages", %{profile_id: b.pid, key_packages: [b64(bad)]})
+             |> json_response(422)
+    end
+
+    upload(b, 2, "LR", 1)
+    assert %{"counts" => counts} = upload(b, 1, "LRQ", 0xF00D) |> json_response(200)
+    assert counts[b.pid]["count"] == 2
+    assert counts[b.pid]["pq"] == %{"count" => 1, "last_resort" => true}
+
+    # older apps (no suites) only ever get classical
+    [k] = claim(a, b) |> json_response(200) |> Map.fetch!("key_packages")
+    assert k["suite"] == 1
+
+    [k] = claim(a, b, %{suites: [0xF00D, 1]}) |> json_response(200) |> Map.fetch!("key_packages")
+    assert k["suite"] == 0xF00D and body(k["key_package"]) == "kp-#{b.pid}-1-#{0xF00D}"
+    # single-use PQ gone → last-resort PQ reused, never the other suite
+    [k] = claim(a, b, %{suites: [0xF00D]}) |> json_response(200) |> Map.fetch!("key_packages")
+    assert k["suite"] == 0xF00D and body(k["key_package"]) == "LRQ" <> b.pid
+
+    assert claim(a, b, %{suites: "x"}) |> json_response(422)
+  end
+
+  test "PQ-01: one device without PQ → classical for all; strict → nothing claimed",
+       %{alice: a, bob: b} do
+    upload(b, 1, "LR", 1)
+    upload(b, 1, "LRQ", 0xF00D)
+    # bob's second device runs an older app: classical packages only
+    Thirstr.Repo.query!(
+      """
+      WITH d AS (
+        INSERT INTO devices (id, account_id, platform, inserted_at, updated_at)
+        SELECT gen_random_uuid(), account_id, 'ios', now(), now() FROM profiles WHERE id = $1
+        RETURNING id)
+      INSERT INTO mls_key_packages (profile_id, device_id, key_package, cipher_suite, last_resort, created_at)
+      SELECT $1, d.id, $2, 1, true, now() FROM d
+      """,
+      [Ecto.UUID.dump!(b.pid), kp("old-device")]
+    )
+
+    ks = claim(a, b, %{suites: [0xF00D, 1]}) |> json_response(200) |> Map.fetch!("key_packages")
+    assert length(ks) == 2 and Enum.all?(ks, &(&1["suite"] == 1))
+    assert claim(a, b, %{suites: [0xF00D], strict: true}) |> json_response(409)
+
+    assert %{"counts" => %{} = c} =
+             b.c |> recycle_authed() |> get("/v1/mls/keypackages") |> json_response(200)
+
+    assert c[b.pid]["pq"]["count"] == 1
   end
 
   @tag ac: "AC-07.1"

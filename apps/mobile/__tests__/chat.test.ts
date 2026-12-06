@@ -103,9 +103,9 @@ describe('MLS 1:1 on the pure-JS subtle shim (Hermes path)', () => {
     dev('host');
     const add = await mls.addMembers(g.groupId, [carolKp], 'party:x');
     dev('bob');
-    expect(await mls.open(g.groupId, add.commit)).toBeNull();
+    expect(await mls.open(g.groupId, add!.commit)).toBeNull();
     dev('carol');
-    const j = await mls.join(fromB64(add.welcomes[0].ciphertext));
+    const j = await mls.join(fromB64(add!.welcomes[0].ciphertext));
     expect(j?.members.map((m) => m.p).sort()).toEqual(['pbob', 'pcarol', 'phost']);
     const m = await mls.seal(g.groupId, utf8('hi all'));
     dev('bob');

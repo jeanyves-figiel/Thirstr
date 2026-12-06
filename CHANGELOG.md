@@ -6,6 +6,9 @@ When a build brings something people can see or use, also add a 2–4 line note 
 
 ## [Unreleased]
 
+### Security
+- **Post-quantum chat transfer to a new phone** (app + server, #359, EN-24 PQ-02): when you link a new phone, it now also sends a one-time X-Wing key (X25519 + ML-KEM-768). The old phone seals the chat history with a key from both the usual X25519 exchange and X-Wing, so a recording of the transfer stays private even against a future quantum computer. The 6-digit check code includes the new key, so tampering shows different codes. Server relays `xfer_kem` (exactly 1216 bytes, else dropped). Older apps keep working with the previous format.
+
 ### Changed
 - **Chat encryption library ts-mls 1.6 → 2.0** (app + test bots, #359, EN-24 Phase 1): the MLS code moves to the 2.x API (needed for post-quantum suites). Chats saved by the old version are converted once when first opened (`decodeClientStateV1`) and saved in the 2.x format (`2:` prefix); nothing is lost and no new keys are needed. Key material that a step used up is now zeroed at once. New credential check: only well-formed Thirstr identities can join a chat. `@noble/*` 2.4.0, `@noble/post-quantum` 0.7.1 added. Same ciphersuite as before; no visible change.
 

@@ -38,6 +38,31 @@ defmodule ThirstrWeb.TransferTest do
     {code, c |> recycle() |> put_req_header("authorization", "Bearer " <> t)}
   end
 
+  # EN-24 PQ-02: the new phone's X-Wing key (1216 B) reaches the old phone; anything else is dropped.
+  test "relays a valid X-Wing key from the new phone, drops a malformed one", %{u: u, c: c} do
+    for {sent, seen} <- [
+          {Base.url_encode64(:crypto.strong_rand_bytes(1216), padding: false), :same},
+          {Base.url_encode64(:crypto.strong_rand_bytes(1215), padding: false), nil},
+          {"not base64!", nil}
+        ] do
+      %{"code" => code} =
+        old(u) |> post("/v1/devices/link", %{xfer_pub: pub()}) |> json_response(200)
+
+      c
+      |> recycle()
+      |> post("/v1/auth/device-link", %{
+        code: code,
+        platform: "ios",
+        xfer_pub: pub(),
+        xfer_kem: sent
+      })
+      |> json_response(202)
+
+      got = old(u) |> get("/v1/devices/link/#{code}") |> json_response(200)
+      assert got["xfer_kem"] == if(seen == :same, do: sent, else: nil)
+    end
+  end
+
   defp new(conn),
     do:
       conn

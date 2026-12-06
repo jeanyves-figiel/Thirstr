@@ -56,13 +56,13 @@ POST creates accept `Idempotency-Key: <8–64 of [A-Za-z0-9_-]>` (signed-in only
 | GET | /me/passkeys | → {passkeys: [{id, provider, added_at, last_used_at}]} newest first (F-01 R-01.16) |
 | DELETE | /me/passkeys/{id} | → 204; 409 `last_method` when it is the only way back in; 404 not yours |
 | POST | /devices/link | {xfer_pub?} → {code, expires_in: 120} (`xfer_pub`: one-time X25519 key, base64url, R-01.14) |
-| GET | /devices/link/{code} | → {state: pending\|claimed\|confirmed, platform?, xfer_pub?} (the new phone's key) |
+| GET | /devices/link/{code} | → {state: pending\|claimed\|confirmed, platform?, xfer_pub?, xfer_kem?} (the new phone's keys; `xfer_kem` = X-Wing, EN-24 PQ-02) |
 | POST | /devices/link/{code}/confirm | → 204 (after app lock / Face ID on the old device) |
 | GET | /devices/attest | → {attested, has_key, attested_at} for the calling device (#25) |
 | POST | /devices/attest/challenge | → {challenge (base64url, 43 chars), expires_in: 300}; single use, bound to the device; 20/h |
 | POST | /devices/attest | {key_id, attestation (base64), challenge} → {attested: true}; iOS App Attest, once per install. Android (#168): {platform: "android", token, challenge}, Play Integrity verdict with request hash = challenge, daily. 422 `attestation_invalid` / `challenge` |
 | POST | /devices/assert | {assertion (base64), challenge} → {attested: true}; at most daily. 409 `not_attested`, 422 `assertion_invalid` / `challenge` |
-| POST | /auth/device-link | no auth, 10/min/IP. {code, platform, xfer_pub?} → {claim, xfer_pub?} (old phone's key); {code, claim} → 202 {state} until confirmed, then Session |
+| POST | /auth/device-link | no auth, 10/min/IP. {code, platform, xfer_pub?, xfer_kem?} → {claim, xfer_pub?} (old phone's key; `xfer_kem`: one-time X-Wing public key, exactly 1216 B base64url, else dropped, EN-24 PQ-02); {code, claim} → 202 {state} until confirmed, then Session |
 
 Sign-up calls (passkey register, OIDC, email verify) carry `age_confirmed: true` (R-01.12) and `platform`. Every request carries `x-thirstr-install` (random per install, hashed server-side) used only for the R-02.3 under-age flag. Session response: `{access_token, refresh_token, expires_in, account: Me}`.
 

@@ -12,8 +12,8 @@ import { TransferPanel } from './TransferPanel';
 import { xx } from '../i18n/transfer';
 
 type Device = { id: string; platform: string; last_seen_day: string; current: boolean };
-type Link = { code: string; left: number; state: 'pending' | 'claimed' | 'confirmed'; platform?: string; peer?: string; match?: string };
-type Offer = { linkCode: string; keys: X.Keys; peerPub: string; code: string; device: string };
+type Link = { code: string; left: number; state: 'pending' | 'claimed' | 'confirmed'; platform?: string; peer?: string; peerKem?: string; match?: string };
+type Offer = { linkCode: string; keys: X.Keys; peerPub: string; peerKem?: string; code: string; device: string };
 
 // Settings › Linked devices (R-01.6, R-01.8): list, sign out a device, link a new one by QR / code.
 export function DevicesScreen() {
@@ -54,10 +54,11 @@ export function DevicesScreen() {
         setLink(null);
         return;
       }
-      const s = await api<{ state: Link['state']; platform?: string; xfer_pub?: string | null }>('GET', `/devices/link/${r.code}`).catch(() => null);
+      const s = await api<{ state: Link['state']; platform?: string; xfer_pub?: string | null; xfer_kem?: string | null }>('GET', `/devices/link/${r.code}`).catch(() => null);
       const peer = s?.xfer_pub ?? undefined;
-      const match = peer && keys.current ? X.matchCode(keys.current.pub, peer) : undefined;
-      setLink((l) => (l && s ? { ...l, left, state: s.state, platform: s.platform, peer, match } : l));
+      const peerKem = s?.xfer_kem ?? undefined; // EN-24 PQ-02: new phone's X-Wing key (v2)
+      const match = peer && keys.current ? X.matchCode(keys.current.pub, peer, peerKem) : undefined;
+      setLink((l) => (l && s ? { ...l, left, state: s.state, platform: s.platform, peer, peerKem, match } : l));
       if (s?.state === 'claimed') stop();
     }, 2000);
   };
@@ -70,7 +71,7 @@ export function DevicesScreen() {
       await api('POST', `/devices/link/${link.code}/confirm`);
       const k = keys.current;
       const device = tx.devices.platforms[link.platform ?? 'web'] ?? '';
-      const next = k && link.peer && link.match ? { linkCode: link.code, keys: k, peerPub: link.peer, code: link.match, device } : null;
+      const next = k && link.peer && link.match ? { linkCode: link.code, keys: k, peerPub: link.peer, peerKem: link.peerKem, code: link.match, device } : null;
       setLink(null);
       setMsg(tx.devices.adding);
       // give the new device a moment to sign in and publish its key packages

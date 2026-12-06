@@ -9,9 +9,9 @@ import { xx } from '../i18n/transfer';
 import { color, radius, space, type } from '../theme/tokens';
 import { Switch } from './settings/parts';
 
-type Props = { linkCode: string; keys: X.Keys; peerPub: string; code: string; device: string; onClose: () => void };
+type Props = { linkCode: string; keys: X.Keys; peerPub: string; peerKem?: string; code: string; device: string; onClose: () => void };
 
-export function TransferPanel({ linkCode, keys, peerPub, code, device, onClose }: Props) {
+export function TransferPanel({ linkCode, keys, peerPub, peerKem, code, device, onClose }: Props) {
   const [range, setRange] = useState<X.Range>('all');
   const [withMedia, setWithMedia] = useState(unmetered); // R-01.14: off on mobile data
   const [plans, setPlans] = useState<Partial<Record<X.Range, Awaited<ReturnType<typeof X.plan>>>>>({});
@@ -40,7 +40,7 @@ export function TransferPanel({ linkCode, keys, peerPub, code, device, onClose }
     const p = plans[range];
     if (!p) return;
     setProg({ sent: 0, acked: 0, bytes: 0, state: 'sending' });
-    ctl.current = X.send({ linkCode, keys, peerPub, plan: p, withMedia, onProgress: setProg });
+    ctl.current = X.send({ linkCode, keys, peerPub, peerKem, plan: p, withMedia, onProgress: setProg });
     ctl.current.done.catch(() => setProg((x) => ({ ...(x ?? { sent: 0, acked: 0, bytes: 0 }), state: 'failed' })));
   };
 

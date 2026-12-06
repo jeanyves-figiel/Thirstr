@@ -1,7 +1,12 @@
 // F-01 R-01.14 (#146) chat history to a new phone, right after a device link (R-01.6).
-// Both phones make a one-time X25519 key; the public halves travel with the link. Key =
-// HKDF-SHA256(ECDH, salt "thirstr-xfer-v1", info "key"); both screens show the same 6-digit code
-// (from both public keys) so a swapped key is seen. The old phone streams sealed chunks
+// Both phones make a one-time X25519 key; the public halves travel with the link. Both screens
+// show the same 6-digit code (from the public keys) so a swapped key is seen.
+// v2 (EN-24 PQ-02, post-quantum): the new phone also sends a one-time X-Wing (X25519 + ML-KEM-768)
+// public key; the old phone encapsulates to it and puts the KEM ciphertext in front of every chunk.
+// Key = HKDF-SHA256(ECDH ‖ X-Wing secret, salt "thirstr-xfer-v2", info "key" ‖ ciphertext): a
+// recording of the transfer stays sealed even against a future quantum computer, and the ECDH half
+// (checked by the code) still binds both phones. v1 (ECDH only, salt "thirstr-xfer-v1") stays
+// readable while older apps are around. The old phone streams sealed chunks
 // (≤ 4 MiB JSON, deflated, AES-256-GCM, AAD "thirstr-xfer-v1" ‖ transfer id ‖ n) through the
 // server; the new phone commits each chunk to its store, then acks (the server deletes it).
 // Rows keep their message id, so a retried or restarted transfer never duplicates anything.
@@ -9,6 +14,7 @@ import { gcm } from '@noble/ciphers/aes.js';
 import { x25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import { deflateSync, inflateSync } from 'fflate';
 import { api, ApiError } from '../api/client';
 import { concat, fromB64, fromB64url, fromUtf8, rand, toB64, toB64url, utf8 } from './bytes';
@@ -21,19 +27,28 @@ const PART = 2 * 1024 * 1024; // raw media bytes per part
 const HOUR = 3_600_000;
 const YEAR = 365 * 86_400_000;
 
-export type Keys = { priv: Uint8Array; pub: string };
+export type Keys = { priv: Uint8Array; pub: string; kem?: { sk: Uint8Array; pub: string } };
 export type Range = 'all' | 'year';
 type MediaPart = { blob: string; part: number; of: number; b64: string; exp?: number };
 type Chunk = { v: 1; convs: E.Conv[]; rows: Record<string, E.Msg[]>; media: MediaPart[] };
 
-export function newKeys(): Keys {
+/** `withKem`: the new phone also makes a one-time X-Wing key (v2). */
+export function newKeys(withKem = false): Keys {
   const priv = x25519.utils.randomSecretKey();
-  return { priv, pub: toB64url(x25519.getPublicKey(priv)) };
+  const keys: Keys = { priv, pub: toB64url(x25519.getPublicKey(priv)) };
+  if (withKem) {
+    const k = xwing.keygen();
+    keys.kem = { sk: k.secretKey, pub: toB64url(k.publicKey) };
+  }
+  return keys;
 }
 
-/** Same code on both phones: 6 digits from SHA-256(old pub ‖ new pub). */
-export function matchCode(oldPub: string, newPub: string): string {
-  const h = sha256(concat(fromB64url(oldPub), fromB64url(newPub)));
+/**
+ * Same code on both phones: 6 digits from SHA-256(old pub ‖ new pub [‖ new X-Wing pub]). The
+ * X-Wing key is in the code, so a server that drops or swaps it makes the two codes differ.
+ */
+export function matchCode(oldPub: string, newPub: string, newKem?: string): string {
+  const h = sha256(concat(fromB64url(oldPub), fromB64url(newPub), newKem ? fromB64url(newKem) : new Uint8Array(0)));
   const n = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0;
   return String(n % 1_000_000).padStart(6, '0').replace(/^(\d{3})(\d{3})$/, '$1 $2');
 }
@@ -42,13 +57,46 @@ export function sessionKey(mine: Keys, peerPub: string): Uint8Array {
   return hkdf(sha256, x25519.getSharedSecret(mine.priv, fromB64url(peerPub)), utf8(AAD), utf8('key'), 32);
 }
 
-const aad = (id: string, n: number) => utf8(`${AAD}|${id}|${n}`);
-export function seal(key: Uint8Array, id: string, n: number, c: Chunk): Uint8Array {
-  const iv = rand(12);
-  return concat(iv, gcm(key, iv, aad(id, n)).encrypt(deflateSync(utf8(JSON.stringify(c)), { level: 6 })));
+// ---- v2 (post-quantum)
+const AAD2 = 'thirstr-xfer-v2';
+const MAGIC = utf8('TXv2'); // v2 box = MAGIC ‖ X-Wing ciphertext (1120 B) ‖ iv ‖ AES-GCM
+const CT = 1120;
+const key2 = (ecdh: Uint8Array, ss: Uint8Array, ct: Uint8Array) => hkdf(sha256, concat(ecdh, ss), utf8(AAD2), concat(utf8('key'), ct), 32);
+
+/** A chunk sealer: v2 when the new phone sent an X-Wing key, else v1. */
+export type Sealer = { v: 1 | 2; key: Uint8Array; ct?: Uint8Array };
+export function sealer(mine: Keys, peerPub: string, peerKem?: string): Sealer {
+  if (!peerKem) return { v: 1, key: sessionKey(mine, peerPub) };
+  const { cipherText, sharedSecret } = xwing.encapsulate(fromB64url(peerKem));
+  const ecdh = x25519.getSharedSecret(mine.priv, fromB64url(peerPub));
+  return { v: 2, key: key2(ecdh, sharedSecret, cipherText), ct: cipherText };
 }
-export function open(key: Uint8Array, id: string, n: number, box: Uint8Array): Chunk {
-  return JSON.parse(fromUtf8(inflateSync(gcm(key, box.slice(0, 12), aad(id, n)).decrypt(box.slice(12))))) as Chunk;
+
+const aad = (id: string, n: number, v: 1 | 2 = 1) => utf8(`${v === 2 ? AAD2 : AAD}|${id}|${n}`);
+export function seal(s: Sealer | Uint8Array, id: string, n: number, c: Chunk): Uint8Array {
+  const sl: Sealer = s instanceof Uint8Array ? { v: 1, key: s } : s;
+  const iv = rand(12);
+  const body = gcm(sl.key, iv, aad(id, n, sl.v)).encrypt(deflateSync(utf8(JSON.stringify(c)), { level: 6 }));
+  return sl.v === 2 ? concat(MAGIC, sl.ct!, iv, body) : concat(iv, body);
+}
+
+const isV2 = (box: Uint8Array) => box.length > MAGIC.length + CT + 12 && MAGIC.every((b, i) => box[i] === b);
+const inflate = (key: Uint8Array, iv: Uint8Array, a: Uint8Array, body: Uint8Array) => JSON.parse(fromUtf8(inflateSync(gcm(key, iv, a).decrypt(body)))) as Chunk;
+
+/** Opens a v1 box with `key`, or a v2 box with the receiver's keys (X-Wing secret derived per ciphertext). */
+export function open(key: Uint8Array, id: string, n: number, box: Uint8Array, v2?: { mine: Keys; oldPub: string }): Chunk {
+  if (v2?.mine.kem && isV2(box)) {
+    const ct = box.slice(MAGIC.length, MAGIC.length + CT);
+    const rest = box.slice(MAGIC.length + CT);
+    try {
+      const ss = xwing.decapsulate(ct, v2.mine.kem.sk);
+      const ecdh = x25519.getSharedSecret(v2.mine.priv, fromB64url(v2.oldPub));
+      return inflate(key2(ecdh, ss, ct), rest.slice(0, 12), aad(id, n, 2), rest.slice(12));
+    } catch {
+      // 1 in 2^32: a v1 box whose random IV starts with the magic; fall through to v1
+    }
+  }
+  return inflate(key, box.slice(0, 12), aad(id, n), box.slice(12));
 }
 
 /** What moves: no view-once, nothing that disappears within the hour, no franking plaintext. */
@@ -134,8 +182,8 @@ export type Progress = { sent: number; acked: number; bytes: number; total?: num
  * Old phone. Returns a controller; `onProgress` gets server-side progress. At most 6 chunks are
  * unacknowledged at once (the server allows 8), so a slow new phone throttles the old one.
  */
-export function send(opts: { linkCode: string; keys: Keys; peerPub: string; plan: Plan; withMedia: boolean; onProgress: (p: Progress) => void }) {
-  const key = sessionKey(opts.keys, opts.peerPub);
+export function send(opts: { linkCode: string; keys: Keys; peerPub: string; peerKem?: string; plan: Plan; withMedia: boolean; onProgress: (p: Progress) => void }) {
+  const key = sealer(opts.keys, opts.peerPub, opts.peerKem);
   let paused = false;
   let stopped = false;
   let id: string | null = null;
@@ -230,7 +278,8 @@ export async function apply(c: Chunk, parts: Map<string, (Uint8Array | null)[]>)
 /** New phone: polls (1.5 s) while a transfer is expected, applies chunks in order, acks each. */
 export async function receive(onProgress: (r: Received & { sent: number; total?: number; estimate: number; bytes: number }) => void, alive: () => boolean) {
   if (!incoming) return null;
-  const key = sessionKey(incoming.keys, incoming.oldPub);
+  const inc = incoming;
+  const key = sessionKey(inc.keys, inc.oldPub);
   const parts = new Map<string, (Uint8Array | null)[]>();
   const tot: Received = { chats: 0, messages: 0, media: 0, chunks: 0 };
   let seen = false;
@@ -251,7 +300,7 @@ export async function receive(onProgress: (r: Received & { sent: number; total?:
     for (const c of ready) {
       if (c.n !== next) break; // keep order
       const box = new Uint8Array(await (await fetch(c.url)).arrayBuffer());
-      const r = await apply(open(key, t.id, c.n, box), parts);
+      const r = await apply(open(key, t.id, c.n, box, { mine: inc.keys, oldPub: inc.oldPub }), parts);
       tot.chats += r.chats;
       tot.messages += r.messages;
       tot.media += r.media;

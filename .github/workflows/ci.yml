@@ -20,6 +20,7 @@ jobs:
       MIX_ENV: test
       DATABASE_URL: ecto://postgres:postgres@localhost:5432/thirstr_test
       VALKEY_URL: redis://localhost:6379/1
+      BEAM_IMAGE: hexpm/elixir:1.19.7-erlang-28.5.0.9-debian-trixie-20261123-slim
     services:
       valkey:
         image: valkey/valkey:8-alpine
@@ -37,24 +38,31 @@ jobs:
           docker build -t thirstr-postgres:16 infra/postgres
           docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres thirstr-postgres:16
           until docker exec pg pg_isready -U postgres; do sleep 1; done
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          otp-version: "27.1.2"
-          elixir-version: "1.17.3"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             server/deps
             server/_build
-          key: mix-${{ runner.os }}-${{ hashFiles('server/mix.lock') }}
-      - run: mix deps.get
-      - run: mix compile --warnings-as-errors
-      - run: mix format --check-formatted
-      - run: mix credo
-      - run: mix sobelow --config
-      - run: mix deps.audit
-      - name: Tests (AC-tagged)
-        run: mix test
+          key: mix-${{ env.BEAM_IMAGE }}-${{ hashFiles('server/mix.lock') }}
+      # EN-24 PQ-05: same toolchain as the release image (OTP 28 on trixie, OpenSSL 3.5), so tests
+      # see the ML-KEM / ML-DSA the server runs with (ubuntu runners ship OpenSSL 3.0).
+      - name: Compile, format, lint, audit, tests (AC-tagged)
+        working-directory: .
+        run: |
+          docker run --rm --network host -v "$PWD":/w -w /w/server \
+            -e MIX_ENV -e DATABASE_URL -e VALKEY_URL -e LANG=C.UTF-8 -e HEX_HTTP_TIMEOUT=120 \
+            "$BEAM_IMAGE" bash -euo pipefail -c '
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends build-essential git >/dev/null
+              git config --global --add safe.directory /w
+              mix local.hex --force && mix local.rebar --force
+              mix deps.get
+              mix compile --warnings-as-errors
+              mix format --check-formatted
+              mix credo
+              mix sobelow --config
+              mix deps.audit
+              mix test'
+          sudo chown -R "$(id -u):$(id -g)" server/deps server/_build
 
   core:
     runs-on: ubuntu-latest

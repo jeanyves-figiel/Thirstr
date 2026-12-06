@@ -651,7 +651,9 @@ defmodule Thirstr.Chat do
     now = DateTime.utc_now()
 
     ats
-    |> Enum.map(fn at -> bucket(DateTime.diff(now, Thirstr.Explore.utc_any(at), :millisecond)) end)
+    |> Enum.map(fn at ->
+      bucket(DateTime.diff(now, Thirstr.Explore.utc_any(at), :millisecond))
+    end)
     |> Enum.frequencies()
     |> Enum.each(fn {b, n} ->
       Repo.query!(

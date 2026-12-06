@@ -1,0 +1,90 @@
+# EN-24 PQ-07 (#359): weekly check, from outside Fly, that every Thirstr host negotiates hybrid
+# post-quantum TLS (X25519MLKEM768). Job summary per host; one low-priority push when a host turns
+# PQ on (Fly edge rollout, D-28 Q3) and a normal one (SEV4) if a host that had it loses it.
+# Fallback deadline if the edge never turns on: 2027-03-31 (docs/spec/post-quantum.md PQ-03).
+name: Post-quantum TLS
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/pq-tls.yml
+      - scripts/ops/pqtls/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pq-tls-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HOSTS: api.thirstr.fun staging.thirstr.fun thirstr.fun status.thirstr.fun
+      PUSHOVER_APP_TOKEN: ${{ secrets.PUSHOVER_APP_TOKEN }}
+      PUSHOVER_USER_KEY: ${{ secrets.PUSHOVER_USER_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ops/pqtls
+      - name: Unit tests (local PQ / classical / down servers)
+        working-directory: scripts/ops/pqtls
+        run: go version && go vet ./... && go test ./...
+      - name: Probe
+        working-directory: scripts/ops/pqtls
+        run: go run . $HOSTS | tee "$GITHUB_WORKSPACE/pq-tls.jsonl"
+      - name: Restore last result
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: pq-tls-last.jsonl
+          key: pq-tls-${{ github.run_id }}
+          restore-keys: pq-tls-
+      - name: Summary + push on change
+        shell: python3 {0}
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          import json, os, urllib.parse, urllib.request
+          now = {r["host"]: r for r in map(json.loads, open("pq-tls.jsonl"))}
+          try:
+              last = {r["host"]: r for r in map(json.loads, open("pq-tls-last.jsonl"))}
+          except FileNotFoundError:
+              last = {}
+          rows = ["| Host | Up | Post-quantum (X25519MLKEM768) |", "|---|---|---|"]
+          for h, r in now.items():
+              rows.append(f"| {h} | {'yes' if r['up'] else 'no: ' + r.get('error', '')[:80]} | {'**on**' if r['pq'] else 'off'} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("### Post-quantum TLS (EN-24 PQ-07)\n\n" + "\n".join(rows) + "\n")
+          gained = [h for h, r in now.items() if r["pq"] and not last.get(h, {}).get("pq")]
+          lost = [h for h, r in now.items() if r["up"] and not r["pq"] and last.get(h, {}).get("pq")]
+          print("gained:", gained, "lost:", lost)
+          tok, user = os.environ.get("PUSHOVER_APP_TOKEN"), os.environ.get("PUSHOVER_USER_KEY")
+          def push(title, msg, prio):
+              if os.environ["EVENT"] == "pull_request" or not (tok and user):
+                  print("dry run:", title, msg); return
+              data = urllib.parse.urlencode({"token": tok, "user": user, "title": title, "message": msg,
+                  "priority": prio, "url": os.environ["RUN_URL"], "url_title": "Run"}).encode()
+              urllib.request.urlopen("https://api.pushover.net/1/messages.json", data, timeout=15)
+          if gained:
+              push("Post-quantum TLS on", "Now negotiating X25519MLKEM768: " + ", ".join(gained), -1)
+          if lost:
+              push("SEV4 post-quantum TLS lost", "No longer negotiating X25519MLKEM768: " + ", ".join(lost) + ". Runbook: docs/runbooks/alerts.md#pq-tls-lost", 0)
+          # keep the last known-good PQ state for a host that is down this week
+          merged = {**last, **{h: r for h, r in now.items() if r["up"]}}
+          with open("pq-tls-last.jsonl", "w") as f:
+              for r in merged.values():
+                  f.write(json.dumps(r) + "\n")
+      - name: Save result
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: pq-tls-last.jsonl
+          key: pq-tls-${{ github.run_id }}-${{ github.run_attempt }}

@@ -126,6 +126,12 @@ Common commands (`-a thirstr-api-prod` unless noted):
 1. `fly certs show <host> -a thirstr-api-prod`: renewal error? Usually DNS changed at GoDaddy.
 2. Fix DNS (`docs/runbooks/fly.md` › Domain), then `fly certs check <host>`.
 
+## pq-tls-lost
+**Meaning:** SEV4, from the weekly **Post-quantum TLS** workflow (EN-24 PQ-07), not the 5-minute runner: a host that negotiated hybrid post-quantum TLS (X25519MLKEM768) last week no longer does. Nothing breaks for users (they fall back to X25519), but recordings of new traffic are no longer quantum-safe.
+1. Re-run the workflow (Actions › Post-quantum TLS › Run workflow) to rule out a one-off.
+2. Check Fly status / community for an edge proxy change; if the host moved off the Fly edge (DNS, CDN), the new front must offer X25519MLKEM768 too.
+3. Still off after 7 days: open an issue (label security) and consider the PQ-03 fallback (TLS terminated in the app, docs/spec/post-quantum.md).
+
 ## metrics-unreachable
 **Meaning:** Fly Prometheus queries failed for 15 min. Every metric alert is blind; only [api-down](#api-down) and [tls-expiring](#tls-expiring) still work.
 1. Token expired or revoked? Make a new read-only token and update the `FLY_METRICS_TOKEN` secret (`docs/runbooks/on-call.md` › Setup).

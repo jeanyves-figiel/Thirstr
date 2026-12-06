@@ -175,5 +175,8 @@ describe('F-03 blind signature (RSA-FDH)', () => {
     const signedBlind = modPow(big(fromB64url(blinded)), d, n);
     const s = big(fromB64url(unblind(toB64url(toBytes(signedBlind, 64)))));
     expect(modPow(s, e, n)).toBe(fdh(token, nb));
+    // EN-24 PQ-06: a key that names another algorithm is refused, never misused
+    expect(() => blind(token, { n: toB64url(nb), e: 65537, alg: 'ml-dsa-blind-v1' }, rand)).toThrow('unsupported_alg');
+    expect(() => blind(token, { n: toB64url(nb), e: 65537, alg: 'rsa-fdh-3072-sha384' }, rand)).not.toThrow();
   });
 });

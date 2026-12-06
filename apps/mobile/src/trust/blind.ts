@@ -50,9 +50,13 @@ export function fdh(token: Uint8Array, nBytes: Uint8Array): bigint {
   return big(out.subarray(0, len)) % big(nBytes);
 }
 
-export type IssuerKey = { n: string; e: number };
+export type IssuerKey = { n: string; e: number; alg?: string; kid?: string };
+
+/** EN-24 PQ-06 crypto agility: the only issuer algorithm this app speaks. Older servers send none. */
+export const ISSUER_ALG = 'rsa-fdh-3072-sha384';
 
 export function blind(token: Uint8Array, key: IssuerKey, rand: (n: number) => Uint8Array) {
+  if (key.alg !== undefined && key.alg !== ISSUER_ALG) throw new Error('unsupported_alg');
   const nb = fromB64url(key.n);
   const n = big(nb);
   let r = 0n;

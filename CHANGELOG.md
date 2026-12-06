@@ -6,6 +6,12 @@ When a build brings something people can see or use, also add a 2–4 line note 
 
 ## [Unreleased]
 
+### Added
+- **Weekly post-quantum TLS check** (ops, #359, EN-24 PQ-07): new workflow **Post-quantum TLS** (Mondays + on demand) checks from outside Fly whether `api`, `staging`, `thirstr.fun` and `status` negotiate hybrid post-quantum TLS (X25519MLKEM768). Job summary per host; one quiet push the day Fly turns it on, a SEV4 push (`pq-tls-lost`, new runbook entry) if a host loses it. Go probe with unit tests against local PQ / classical / down servers.
+
+### Changed
+- **Crypto agility** (server + app, #359, EN-24 PQ-06): server keys record their algorithm (`server_keys.alg`, `retired_at`; migration `server_keys_alg`, expand-only, existing keys backfilled). The verification key now carries `alg: rsa-fdh-3072-sha384` and `kid`; the app refuses a key with any other algorithm instead of misusing it.
+
 ### Security
 - **Recovery phrase sign-in is post-quantum (hybrid)** (app + server, #359, EN-24 PQ-08, D-28 Q4): the recovery phrase now also makes an ML-DSA-65 key (FIPS 204) next to the Ed25519 one, and sign-in needs both signatures once the server has it, so a future quantum computer that forges Ed25519 can't use it alone. Phones that already have the words on add the new key once at the next start, without asking for the words; the sealed backup stays. New `PUT /me/recovery/pq`, `pq_public_key` on `PUT /me/recovery`, `pq_signature` on `POST /auth/recovery`, `pq` in `GET /me/recovery`; migration `recovery_pq_key` (expand-only).
 

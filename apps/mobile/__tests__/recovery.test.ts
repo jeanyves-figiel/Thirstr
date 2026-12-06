@@ -1,5 +1,8 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+
+import * as R from '../src/auth/recovery';
 
 // F-01 R-01.7 (#25): words → keys, quiz, sealed backup round trip, sign-in restores the backup.
 const mockStore = new Map<string, unknown>();
@@ -20,7 +23,16 @@ jest.mock('../src/chat/kv', () => ({
     keys: async (p: string) => [...mockStore.keys()].filter((k) => k.startsWith(p)),
   },
 }));
+let mockRecoveryStatus: { on: boolean; pq: boolean } = { on: true, pq: false };
+let mockPqConflict = false;
 jest.mock('../src/api/client', () => ({
+  ApiError: class MockApiError extends Error {
+    code: string;
+    constructor(_s: number, c: string) {
+      super(c);
+      this.code = c;
+    }
+  },
   platform: 'ios',
   saveSession: async (s: { account: unknown }) => s.account,
   api: async (m: string, path: string, body?: Record<string, unknown>) => {
@@ -29,11 +41,14 @@ jest.mock('../src/api/client', () => ({
     if (path === '/me/recovery/vault' && m === 'GET') return { vault: mockVault, updated_at: '2026-11-21T03:12:00Z' };
     if (path === '/auth/recovery/options') return { challenge_id: 'cid', challenge: 'abc' };
     if (path === '/auth/recovery') return { account: { status: 'active' } };
+    if (path === '/me/recovery' && m === 'GET') return mockRecoveryStatus;
+    if (path === '/me/recovery/pq' && mockPqConflict) {
+      const { ApiError } = jest.requireMock<{ ApiError: new (s: number, c: string) => Error }>('../src/api/client');
+      throw new ApiError(409, 'pq_key_set');
+    }
     return {};
   },
 }));
-
-import * as R from '../src/auth/recovery';
 
 const WORDS = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split(' ');
 
@@ -89,6 +104,14 @@ describe('#25 recovery phrase (R-01.7)', () => {
     const pub = R.deriveKeys(WORDS).publicKey;
     const sig = Uint8Array.from(atob((signin.body!.signature as string).replace(/-/g, '+').replace(/_/g, '/') + '=='), (c) => c.charCodeAt(0));
     expect(ed25519.verify(sig, new TextEncoder().encode('thirstr-recovery:abc'), pub)).toBe(true);
+    // EN-24 PQ-08: hybrid, ML-DSA-65 over the same message, key registered at turn on
+    const dec = (v: string) => Uint8Array.from(atob(v.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (v.length % 4)) % 4)), (c) => c.charCodeAt(0));
+    const pqPub = dec(put.body!.pq_public_key as string);
+    expect(pqPub).toHaveLength(1952);
+    const pqSig = dec(signin.body!.pq_signature as string);
+    expect(pqSig).toHaveLength(3309);
+    expect(ml_dsa65.verify(pqSig, new TextEncoder().encode('thirstr-recovery:abc'), pqPub)).toBe(true);
+    expect(pqPub).toEqual(R.pqKeys(R.deriveKeys(WORDS).vaultKey).publicKey);
     expect(restored).toMatchObject({ albums: 1, notes: 1, favorites: 1 });
     expect(mockStore.get('note:p9')).toBe('gym guy');
     expect(mockSecure.size).toBe(1);
@@ -105,5 +128,34 @@ describe('sign-in word checks', () => {
     expect(R.wordsProblem(bad)).toEqual({ notWord: 4 });
     // 'abandon' x12 has a wrong checksum
     expect(R.wordsProblem(Array(12).fill('abandon'))).toBe('checksum');
+  });
+});
+
+describe('EN-24 PQ-08 hybrid recovery upgrade', () => {
+  it('adds the ML-DSA half once to recovery turned on by an older app, then never asks again', async () => {
+    mockStore.clear();
+    mockSecure.clear();
+    mockReq.length = 0;
+    mockSecure.set('thirstr.recovery.vault', btoa(String.fromCharCode(...R.deriveKeys(WORDS).vaultKey)));
+    mockRecoveryStatus = { on: true, pq: false };
+    expect(await R.upgradePq()).toBe(true);
+    const put = mockReq.find((r) => r.path === '/me/recovery/pq')!;
+    expect(put.m).toBe('PUT');
+    expect((put.body!.pq_public_key as string).length).toBeGreaterThan(2600);
+    mockReq.length = 0;
+    expect(await R.upgradePq()).toBe(true);
+    expect(mockReq).toHaveLength(0);
+  });
+
+  it('does nothing without the words on; a key added by another phone counts as done', async () => {
+    mockStore.clear();
+    mockSecure.clear();
+    mockReq.length = 0;
+    expect(await R.upgradePq()).toBe(false);
+    expect(mockReq).toHaveLength(0);
+    mockSecure.set('thirstr.recovery.vault', btoa(String.fromCharCode(...R.deriveKeys(WORDS).vaultKey)));
+    mockPqConflict = true;
+    expect(await R.upgradePq()).toBe(true);
+    mockPqConflict = false;
   });
 });

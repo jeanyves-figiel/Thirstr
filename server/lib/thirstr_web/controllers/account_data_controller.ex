@@ -49,6 +49,8 @@ defmodule ThirstrWeb.AccountDataController do
   def recovery_status(conn, _), do: json(conn, Recovery.status(me(conn)))
   def recovery_put(conn, p), do: Recovery.put_key(me(conn), p) |> done(conn)
   def recovery_delete(conn, _), do: Recovery.delete(me(conn)) |> done(conn)
+  # EN-24 PQ-08: add the ML-DSA-65 half to recovery that is already on
+  def recovery_pq(conn, p), do: Recovery.put_pq_key(me(conn), p) |> done(conn)
   def vault_get(conn, _), do: Recovery.get_vault(me(conn)) |> done(conn)
 
   def vault_put(conn, p) do

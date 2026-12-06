@@ -6,6 +6,9 @@ When a build brings something people can see or use, also add a 2–4 line note 
 
 ## [Unreleased]
 
+### Security
+- **Recovery phrase sign-in is post-quantum (hybrid)** (app + server, #359, EN-24 PQ-08, D-28 Q4): the recovery phrase now also makes an ML-DSA-65 key (FIPS 204) next to the Ed25519 one, and sign-in needs both signatures once the server has it, so a future quantum computer that forges Ed25519 can't use it alone. Phones that already have the words on add the new key once at the next start, without asking for the words; the sealed backup stays. New `PUT /me/recovery/pq`, `pq_public_key` on `PUT /me/recovery`, `pq_signature` on `POST /auth/recovery`, `pq` in `GET /me/recovery`; migration `recovery_pq_key` (expand-only).
+
 ### Changed
 - **Server runtime: Elixir 1.19.7, Erlang/OTP 28.5, Debian trixie (OpenSSL 3.5)** (server + CI, #359, EN-24 PQ-05): the release image, DEV image and CI move off OTP 27 / bookworm so the server has ML-DSA and ML-KEM (post-quantum signatures and key exchange) in `crypto`. The CI server job now compiles and tests inside the same `hexpm/elixir` trixie image as the release. New `Thirstr.PQ` (fails closed when the runtime lacks them) with a cross-implementation test vector from the app's ML-DSA library. Six files reformatted by the 1.19 formatter; no behaviour change.
 

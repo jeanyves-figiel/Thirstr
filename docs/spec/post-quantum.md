@@ -1,6 +1,6 @@
 # Post-quantum readiness (EN-24)
 
-Status: **specified 2026-12-05, waiting for owner picks (D-28)** · Issue [#359](https://github.com/jeanyves-figiel/Thirstr/issues/359) · ADR [0002](adr/0002-post-quantum.md) · Threat model [security.md](security.md)
+Status: **picks made 2026-12-06 (D-28), Phase 1 in build** · Issue [#359](https://github.com/jeanyves-figiel/Thirstr/issues/359) · ADR [0002](adr/0002-post-quantum.md) · Threat model [security.md](security.md)
 
 ## 1. Why now
 
@@ -65,16 +65,16 @@ Measured 2026-12-05, `@noble/post-quantum` 0.7.1, Node 22: JIT / **jitless** (st
 
 Sizes: X-Wing public key 1,216 B (vs 32), ciphertext 1,120 B (vs 32); ML-DSA-65 public key 1,952 B, signature 3,309 B (vs 32/64).
 
-Budgets (PQ-01 acceptance): text message size unchanged (symmetric ratchet); key package ≤ 4 KB; 1:1 chat creation adds ≤ 3 KB on the wire and ≤ 60 ms p95 on `android-low`; key package batch never on the UI thread; battery: no extra wake-ups (generation piggybacks on existing foreground/background windows). If `android-low` misses the budget, move ML-KEM to a native module (iOS CryptoKit ML-KEM on 26+, BoringSSL via JNI on Android) behind the same interface.
+**Every MLS message is signed by its sender (RFC 9420 §6.1), receipts included.** With Ed25519 that is 64 B; with ML-DSA-65 it is 3,309 B and one ML-DSA sign per send. Budgets (PQ-01 acceptance): text message size unchanged with Ed25519, +3.3 KB with ML-DSA; key package ≤ 4 KB; 1:1 chat creation adds ≤ 3 KB on the wire and ≤ 60 ms p95 on `android-low`; key package batch never on the UI thread; battery: no extra wake-ups (generation piggybacks on existing foreground/background windows). If `android-low` misses the budget, move ML-KEM to a native module (iOS CryptoKit ML-KEM on 26+, BoringSSL via JNI on Android) behind the same interface.
 
 ## 5. Plan
 
 | Phase | What | Needs | Target |
 |---|---|---|---|
 | 0 | This spec, PQ-06 agility fields, PQ-07 probe | nothing | Dec 2026 |
-| 1 | PQ-01 hybrid MLS (ts-mls 1.6 → 2.x upgrade first, own PR), PQ-02 device link | D-28 Q1, Q2 | Jan 2027 |
+| 1 | ts-mls 1.6 → 2.x (done first, own PR, saved 1.x chats migrate on load), PQ-01 MLS, PQ-02 device link, PQ-08 recovery hybrid (Q4 = now), PQ-06, PQ-07 | D-28 | Dec 2026 – Jan 2027 |
 | 2 | PQ-03 edge (vendor) or fallback, PQ-04 device matrix check, PQ-05 OTP 28 / trixie | D-28 Q3 | Q1 2027 |
-| 3 | PQ-08 recovery hybrid, verification watch, PQ-09 passkeys | D-28 Q4 | 2027–2028 |
+| 3 | verification watch, PQ-09 passkeys | — | 2027–2028 |
 | — | Yearly review of this file (owner: security lead), and before public launch (#23) | — | each Dec |
 
 ## 6. User-facing

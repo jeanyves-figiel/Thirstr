@@ -7,6 +7,12 @@ When a build brings something people can see or use, also add a 2–4 line note 
 ## [Unreleased]
 
 ### Security
+- **Old-format chat transfer refused** (app, #359, EN-24 PQ-02): moving chats to a new phone now requires the post-quantum (X-Wing) format on both phones. A new phone refuses a v1 transfer and an old phone never sends one; both show "Update Thirstr on both phones" (en/fr/de). Device link itself is unchanged.
+
+### Added
+- **Post-quantum TLS on the console Health page** (server + ops, #359, EN-24 PQ-07): the weekly Post-quantum TLS workflow now posts its per-host result to `POST /v1/probe/pq-tls` (prod + staging, `x-probe-key`); `/admin/health` shows a **Post-quantum TLS** card with each hostname on (X25519MLKEM768), off (classical) or not reachable.
+
+### Security
 - **Chats are now fully post-quantum: ML-DSA-65 signatures** (app + server + test bots, #359, EN-24 PQ-01, D-28 Q1 = full, confirmed 2026-12-12): new chats use MLS suite 0xF017 `MLS_256_XWING_AES256GCM_SHA256_MLDSA65`, so every message is both encrypted with X-Wing (X25519 + ML-KEM-768) and signed with ML-DSA-65 (FIPS 204). Signing runs in native C on iOS and Android (new module `thirstr-mldsa`, mldsa-native v2.1.0, portable C): ~0.3 ms per signature instead of ~134 ms in JavaScript; same bytes as `@noble/post-quantum`, which stays the fallback; CI builds the C and checks it against noble both ways. Older chats (classical, or X-Wing + Ed25519 from 2026-12-06) move to the new suite at the next send once both phones are updated; weaker groups are deleted 7 days later. Cost: +3.3 KB per message and receipt, ~11 KB per key package (phones keep 6 instead of 12), 1:1 chat start ~18 KB; groups above 24 members stay classical. Server: accepts 0xF017, key packages up to 16 KB, `suites` in key package counts. Test bots publish and use full-PQ packages (`@noble/post-quantum` added there); the chat probe checks new chats are full PQ.
 
 ### Security

@@ -56,6 +56,7 @@ Pushes are alert-only (no background handler in the app), so wake time is mostly
   3. Pull path: B (second probe device, offline) pulls via REST and acks → pull path checked.
   4. Duplicate check: A resends with the same `client_id` → must return `repeat` and B must not receive a second envelope within 10 s.
   5. Push path (later): FCM `validate_only` dry run for provider reachability + auth. APNs has no dry run: covered by `push-failing` + `push-slow-provider`.
+- `POST /v1/probe/pq-tls` (`x-probe-key`): {hosts: [{host, up, pq}] 1–8} from the weekly Post-quantum TLS workflow (post-quantum.md PQ-07) → console Health card; 422 on bad host names.
 - Results POSTed to `POST /v1/probe/report` (`x-probe-key`) → `thirstr_probe_step_duration_ms{step}` and `thirstr_probe_run_count{result, failed}`; also the job summary and the console page. The on-call rule reads the runner's result file directly, so a probe that cannot reach the API still pages.
 - Status page: the **Chat** component uses the probe result (send → receive) instead of the bare socket handshake; tile "Message delivery p95" uses OB-1 online delivery.
 

@@ -108,6 +108,26 @@ defmodule ThirstrWeb.ProbeTest do
   end
 
   @tag ac: "EN-23 OB-2"
+  @tag ac: "EN-24 PQ-07"
+  test "pq-tls: key required, hosts validated, stored for the Health page", %{conn: conn} do
+    body = %{hosts: [%{host: "api.thirstr.fun", up: true, pq: false}]}
+    assert conn |> post("/v1/probe/pq-tls", body) |> response(404)
+
+    k = fn -> conn |> recycle() |> put_req_header("x-probe-key", @key) end
+    assert k.() |> post("/v1/probe/pq-tls", body) |> response(204)
+
+    assert %{"hosts" => [%{"host" => "api.thirstr.fun", "pq" => false}]} =
+             Thirstr.Health.last_pq_tls()
+
+    for bad <- [
+          %{hosts: []},
+          %{hosts: [%{host: "<b>", up: true, pq: true}]},
+          %{hosts: [%{host: "a.b", up: "yes", pq: true}]}
+        ] do
+      assert k.() |> post("/v1/probe/pq-tls", bad) |> json_response(422)
+    end
+  end
+
   test "report becomes probe metrics", %{conn: conn} do
     id = "probe-#{System.unique_integer()}"
 

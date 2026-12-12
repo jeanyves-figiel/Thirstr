@@ -28,6 +28,8 @@ jobs:
       HOSTS: api.thirstr.fun staging.thirstr.fun thirstr.fun status.thirstr.fun
       PUSHOVER_APP_TOKEN: ${{ secrets.PUSHOVER_APP_TOKEN }}
       PUSHOVER_USER_KEY: ${{ secrets.PUSHOVER_USER_KEY }}
+      PROBE_KEY_PROD: ${{ secrets.PROBE_KEY_PROD }}
+      PROBE_KEY_STAGING: ${{ secrets.PROBE_KEY_STAGING }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,6 +84,22 @@ jobs:
           with open("pq-tls-last.jsonl", "w") as f:
               for r in merged.values():
                   f.write(json.dumps(r) + "\n")
+      - name: Post to the console Health page
+        if: github.event_name != 'pull_request' && (env.PROBE_KEY_PROD != '' || env.PROBE_KEY_STAGING != '')
+        shell: python3 {0}
+        run: |
+          import json, os, urllib.request
+          hosts = [{"host": r["host"], "up": r["up"], "pq": r["pq"]} for r in map(json.loads, open("pq-tls.jsonl"))]
+          body = json.dumps({"hosts": hosts}).encode()
+          for url, key in (("https://api.thirstr.fun", os.environ.get("PROBE_KEY_PROD")), ("https://staging.thirstr.fun", os.environ.get("PROBE_KEY_STAGING"))):
+              if not key:
+                  continue
+              req = urllib.request.Request(url + "/v1/probe/pq-tls", data=body, method="POST",
+                  headers={"content-type": "application/json", "x-probe-key": key, "user-agent": "thirstr-pqtls/1"})
+              try:
+                  print(url, urllib.request.urlopen(req, timeout=20).status)
+              except Exception as e:  # the check itself already ran; the console is best effort
+                  print("::warning::" + url + " " + str(e))
       - name: Save result
         if: github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

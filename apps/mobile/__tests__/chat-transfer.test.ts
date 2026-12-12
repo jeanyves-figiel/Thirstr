@@ -124,10 +124,10 @@ describe('#146 phone-to-phone transfer (R-01.14)', () => {
 
   it('moves chats and media sealed, in order, and the relay keeps nothing', async () => {
     const o = X.newKeys();
-    const n = X.newKeys();
+    const n = X.newKeys(true);
     X.expect(n, o.pub);
     const states: string[] = [];
-    const ctl = X.send({ linkCode: 'ABCD1234', keys: o, peerPub: n.pub, plan: await X.plan('all'), withMedia: true, onProgress: (p) => states.push(p.state) });
+    const ctl = X.send({ linkCode: 'ABCD1234', keys: o, peerPub: n.pub, peerKem: n.kem!.pub, plan: await X.plan('all'), withMedia: true, onProgress: (p) => states.push(p.state) });
     const got = await X.receive(() => {}, () => true);
     await ctl.done;
 
@@ -189,11 +189,21 @@ describe('#146 phone-to-phone transfer (R-01.14)', () => {
     expect(() => X.open(X.sessionKey(n, o.pub), 't2', 0, box, { mine: other, oldPub: o.pub })).toThrow();
   });
 
-  it('v2 receiver still opens v1 boxes from an older app', async () => {
+  // #359 (2026-12-12): v1 (X25519 only) is refused both ways; the user is told to update.
+  it('v1 boxes from an older app are refused with update_needed', async () => {
     const o = X.newKeys();
     const n = X.newKeys(true);
     const c = (await X.chunks(await X.plan('all'), false).next()).value!;
     const box = X.seal(X.sealer(o, n.pub), 't1', 0, c);
-    expect(X.open(X.sessionKey(n, o.pub), 't1', 0, box, { mine: n, oldPub: o.pub }).rows).toEqual(c.rows);
+    expect(() => X.open(X.sessionKey(n, o.pub), 't1', 0, box, { mine: n, oldPub: o.pub })).toThrow('update_needed');
+    expect(X.open(X.sessionKey(n, o.pub), 't1', 0, box, { mine: n, oldPub: o.pub }, true).rows).toEqual(c.rows);
+  });
+
+  it('an old phone never sends v1 to a new phone without an X-Wing key', async () => {
+    const o = X.newKeys();
+    const n = X.newKeys();
+    const ctl = X.send({ linkCode: 'ABCD1234', keys: o, peerPub: n.pub, plan: await X.plan('all'), withMedia: false, onProgress: () => {} });
+    await expect(ctl.done).rejects.toThrow('update_needed');
+    expect(mockSrv.objects.size).toBe(0);
   });
 });

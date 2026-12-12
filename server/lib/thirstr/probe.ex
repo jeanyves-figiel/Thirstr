@@ -93,6 +93,27 @@ defmodule Thirstr.Probe do
 
   def report(_), do: {:error, {:validation, %{ok: ["must be true or false"]}}}
 
+  @doc """
+  EN-24 PQ-07: weekly post-quantum TLS result from the `Post-quantum TLS` workflow:
+  `hosts: [%{host, up, pq}]` (≤ 8, hostnames only). Shown on the console Health page.
+  """
+  def pq_tls(%{"hosts" => hosts}) when is_list(hosts) and length(hosts) in 1..8 do
+    clean =
+      for h <- hosts,
+          is_map(h),
+          is_binary(h["host"]),
+          h["host"] =~ ~r/\A[a-z0-9][a-z0-9.-]{0,62}\z/,
+          is_boolean(h["up"]),
+          is_boolean(h["pq"]),
+          do: %{"host" => h["host"], "up" => h["up"], "pq" => h["pq"]}
+
+    if length(clean) == length(hosts),
+      do: Thirstr.Health.put_pq_tls(clean),
+      else: {:error, {:validation, %{hosts: ["invalid"]}}}
+  end
+
+  def pq_tls(_), do: {:error, {:validation, %{hosts: ["1–8 hosts required"]}}}
+
   defp find(handle) do
     case Repo.one(from(a in Account, where: a.probe and a.test_bot_handle == ^handle, limit: 1)) do
       nil -> nil

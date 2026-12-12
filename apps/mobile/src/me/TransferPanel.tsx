@@ -16,6 +16,7 @@ export function TransferPanel({ linkCode, keys, peerPub, peerKem, code, device, 
   const [withMedia, setWithMedia] = useState(unmetered); // R-01.14: off on mobile data
   const [plans, setPlans] = useState<Partial<Record<X.Range, Awaited<ReturnType<typeof X.plan>>>>>({});
   const [prog, setProg] = useState<X.Progress | null>(null);
+  const [upd, setUpd] = useState(false);
   const ctl = useRef<ReturnType<typeof X.send> | null>(null);
 
   useEffect(() => {
@@ -41,7 +42,11 @@ export function TransferPanel({ linkCode, keys, peerPub, peerKem, code, device, 
     if (!p) return;
     setProg({ sent: 0, acked: 0, bytes: 0, state: 'sending' });
     ctl.current = X.send({ linkCode, keys, peerPub, peerKem, plan: p, withMedia, onProgress: setProg });
-    ctl.current.done.catch(() => setProg((x) => ({ ...(x ?? { sent: 0, acked: 0, bytes: 0 }), state: 'failed' })));
+    ctl.current.done.catch((e: unknown) => {
+      // EN-24 PQ-02: the new phone runs an app without the post-quantum transfer.
+      setUpd(e instanceof Error && e.message === 'update_needed');
+      setProg((x) => ({ ...(x ?? { sent: 0, acked: 0, bytes: 0 }), state: 'failed' }));
+    });
   };
 
   if (prog) {
@@ -50,7 +55,7 @@ export function TransferPanel({ linkCode, keys, peerPub, peerKem, code, device, 
     return (
       <View testID="xfer-progress" style={{ gap: space.l, padding: space.l, borderRadius: radius.md, backgroundColor: color.bgRaised }}>
         <Text style={{ ...type.title, color: color.fgPrimary }}>{prog.state === 'done' ? xx.done : xx.moving}</Text>
-        {prog.state === 'failed' ? <Text style={{ ...type.body, color: color.fgSecondary }}>{xx.failed}</Text> : <Text style={{ ...type.meta, color: color.fgSecondary }}>{xx.movingSub}</Text>}
+        {prog.state === 'failed' ? <Text style={{ ...type.body, color: color.fgSecondary }}>{upd ? xx.update : xx.failed}</Text> : <Text style={{ ...type.meta, color: color.fgSecondary }}>{xx.movingSub}</Text>}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
           <Text style={{ ...type.headline, color: color.fgPrimary }}>{xx.percent(pct)}</Text>
           <Text style={{ ...type.meta, color: color.fgSecondary, fontVariant: ['tabular-nums'] }}>{xx.ofSize(mb(prog.bytes), mb(totalBytes))}</Text>
@@ -131,6 +136,7 @@ export function TransferCard() {
   const [r, setR] = useState<{ chats: number; messages: number; media: number; acked: number; total?: number; pct: number } | null>(null);
   const [done, setDone] = useState(false);
   const [hidden, setHidden] = useState(false);
+  const [upd, setUpd] = useState(false);
 
   useEffect(() => {
     if (!on) return;
@@ -140,12 +146,23 @@ export function TransferCard() {
       () => live,
     )
       .then((t) => live && t && t.chunks > 0 && setDone(true))
-      .catch(() => {});
+      .catch((e: unknown) => {
+        if (live && e instanceof Error && e.message === 'update_needed') setUpd(true);
+      });
     return () => {
       live = false;
     };
   }, [on]);
 
+  if (on && !hidden && upd)
+    return (
+      <View testID="xfer-update" style={{ marginHorizontal: space.l, marginBottom: space.m, padding: space.l, gap: space.s, borderRadius: radius.md, backgroundColor: color.bgRaised }}>
+        <Text style={{ ...type.body, color: color.fgPrimary }}>{xx.update}</Text>
+        <Pressable accessibilityRole="button" onPress={() => setHidden(true)} style={{ minHeight: 44, justifyContent: 'center' }}>
+          <Text style={{ ...type.headline, color: color.trust }}>OK</Text>
+        </Pressable>
+      </View>
+    );
   if (!on || hidden || !r) return null;
   return (
     <View testID="xfer-card" style={{ marginHorizontal: space.l, marginBottom: space.m, padding: space.l, gap: space.s, borderRadius: radius.md, backgroundColor: color.bgRaised }}>

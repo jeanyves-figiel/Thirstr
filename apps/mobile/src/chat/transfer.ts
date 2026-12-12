@@ -63,7 +63,11 @@ const MAGIC = utf8('TXv2'); // v2 box = MAGIC ‖ X-Wing ciphertext (1120 B) ‖
 const CT = 1120;
 const key2 = (ecdh: Uint8Array, ss: Uint8Array, ct: Uint8Array) => hkdf(sha256, concat(ecdh, ss), utf8(AAD2), concat(utf8('key'), ct), 32);
 
-/** A chunk sealer: v2 when the new phone sent an X-Wing key, else v1. */
+/**
+ * A chunk sealer: v2 when the new phone sent an X-Wing key. Since 2026-12-12 (#359, "do it all")
+ * this app never sends v1: without the new phone's X-Wing key, `send` stops with `update_needed`.
+ * `sealer` still builds v1 for tests and the format reference.
+ */
 export type Sealer = { v: 1 | 2; key: Uint8Array; ct?: Uint8Array };
 export function sealer(mine: Keys, peerPub: string, peerKem?: string): Sealer {
   if (!peerKem) return { v: 1, key: sessionKey(mine, peerPub) };
@@ -83,8 +87,11 @@ export function seal(s: Sealer | Uint8Array, id: string, n: number, c: Chunk): U
 const isV2 = (box: Uint8Array) => box.length > MAGIC.length + CT + 12 && MAGIC.every((b, i) => box[i] === b);
 const inflate = (key: Uint8Array, iv: Uint8Array, a: Uint8Array, body: Uint8Array) => JSON.parse(fromUtf8(inflateSync(gcm(key, iv, a).decrypt(body)))) as Chunk;
 
-/** Opens a v1 box with `key`, or a v2 box with the receiver's keys (X-Wing secret derived per ciphertext). */
-export function open(key: Uint8Array, id: string, n: number, box: Uint8Array, v2?: { mine: Keys; oldPub: string }): Chunk {
+/**
+ * Opens a v2 box with the receiver's keys (X-Wing secret derived per ciphertext). v1 boxes (X25519
+ * only) are refused with `update_needed` since 2026-12-12 unless `allowV1` (tests only).
+ */
+export function open(key: Uint8Array, id: string, n: number, box: Uint8Array, v2?: { mine: Keys; oldPub: string }, allowV1 = false): Chunk {
   if (v2?.mine.kem && isV2(box)) {
     const ct = box.slice(MAGIC.length, MAGIC.length + CT);
     const rest = box.slice(MAGIC.length + CT);
@@ -96,6 +103,7 @@ export function open(key: Uint8Array, id: string, n: number, box: Uint8Array, v2
       // 1 in 2^32: a v1 box whose random IV starts with the magic; fall through to v1
     }
   }
+  if (!allowV1) throw new Error('update_needed');
   return inflate(key, box.slice(0, 12), aad(id, n), box.slice(12));
 }
 
@@ -183,13 +191,15 @@ export type Progress = { sent: number; acked: number; bytes: number; total?: num
  * unacknowledged at once (the server allows 8), so a slow new phone throttles the old one.
  */
 export function send(opts: { linkCode: string; keys: Keys; peerPub: string; peerKem?: string; plan: Plan; withMedia: boolean; onProgress: (p: Progress) => void }) {
-  const key = sealer(opts.keys, opts.peerPub, opts.peerKem);
+  // EN-24 PQ-02: v1 (X25519 only) refused; the new phone must be on a post-quantum build.
+  const key = opts.peerKem ? sealer(opts.keys, opts.peerPub, opts.peerKem) : null;
   let paused = false;
   let stopped = false;
   let id: string | null = null;
   const est = estimate(opts.plan);
 
   const run = (async () => {
+    if (!key) throw new Error('update_needed');
     let created: { id: string } | null = null;
     for (let i = 0; i < 30 && !created && !stopped; i++) {
       created = await api<{ id: string }>('POST', '/devices/transfer', { link_code: opts.linkCode, estimate_bytes: est.textBytes + (opts.withMedia ? est.mediaBytes : 0) }).catch(async (e) => {

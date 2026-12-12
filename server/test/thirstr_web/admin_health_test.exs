@@ -33,6 +33,26 @@ defmodule ThirstrWeb.AdminHealthTest do
     assert other =~ "Shown on that environment"
   end
 
+  @tag ac: "EN-24 PQ-07"
+  test "post-quantum TLS card: empty, then per host from the weekly check", %{c: c} do
+    Thirstr.Valkey.safe(["DEL", "pqtls:last"])
+    html = c |> recycle() |> get("/admin/health") |> html_response(200)
+    assert html =~ "Post-quantum TLS"
+    assert html =~ "No check result yet"
+
+    Thirstr.Health.put_pq_tls([
+      %{"host" => "api.thirstr.fun", "up" => true, "pq" => true},
+      %{"host" => "thirstr.fun", "up" => true, "pq" => false},
+      %{"host" => "status.thirstr.fun", "up" => false, "pq" => false}
+    ])
+
+    html = c |> recycle() |> get("/admin/health") |> html_response(200)
+    assert html =~ "api.thirstr.fun"
+    assert html =~ "on · X25519MLKEM768"
+    assert html =~ "off · classical X25519"
+    assert html =~ "not reachable"
+  end
+
   test "needs an admin session", %{conn: conn} do
     assert conn |> get("/admin/health") |> response(302)
   end

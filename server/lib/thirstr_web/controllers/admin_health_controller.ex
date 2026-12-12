@@ -54,6 +54,7 @@ defmodule ThirstrWeb.AdminHealthController do
     <div class="hgrid">#{counts(v, range)}#{notif(v, range)}</div>
     #{rum(v)}
     <div class="hgrid">#{api(v, range)}#{attention(v, probe)}</div>
+    #{pq_tls(Health.last_pq_tls())}
     """
 
     page(conn, "Health", body)
@@ -420,6 +421,27 @@ defmodule ThirstrWeb.AdminHealthController do
       end
 
     ~s|<section class="card"><h2>Needs attention <span class="r"><a href="https://github.com/jeanyves-figiel/Thirstr/actions/workflows/oncall.yml" rel="noopener">on-call runs</a></span></h2><div class="alerts">#{list}</div></section>|
+  end
+
+  # EN-24 PQ-07: weekly check from outside Fly. Same result on both environments' pages.
+  defp pq_tls(nil) do
+    ~s|<section class="card"><h2>Post-quantum TLS <span class="r">weekly</span></h2>#{ThirstrWeb.AdminUI.empty("No check result yet", "The <i>Post-quantum TLS</i> workflow posts here on Mondays once <code>PROBE_KEY</code> is set, on-call.md step 6.")}</section>|
+  end
+
+  defp pq_tls(%{"hosts" => hosts, "at" => at}) do
+    rows =
+      Enum.map_join(hosts, "", fn h ->
+        {c, t} =
+          cond do
+            !h["up"] -> {"var(--sun)", "not reachable"}
+            h["pq"] -> {"var(--teal)", "on · X25519MLKEM768"}
+            true -> {"var(--muted)", "off · classical X25519"}
+          end
+
+        ~s|<div class="al" style="--c:#{c}"><span class="stripe"></span><div><b>#{esc(h["host"])}</b><small>#{t}</small></div></div>|
+      end)
+
+    ~s|<section class="card"><h2>Post-quantum TLS <span class="r">checked #{ago(at)} · <a href="https://github.com/jeanyves-figiel/Thirstr/actions/workflows/pq-tls.yml" rel="noopener">runs</a></span></h2><div class="alerts">#{rows}</div><div class="note" style="margin-top:12px"><span>Hybrid key exchange at the edge (EN-24 PQ-03). Off until Fly turns it on; fallback by 2027-03-31.</span></div></section>|
   end
 
   # ------------------------------------------------------------------ format

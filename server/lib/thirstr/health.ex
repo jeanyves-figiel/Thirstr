@@ -41,6 +41,27 @@ defmodule Thirstr.Health do
     _ -> nil
   end
 
+  # ------------------------------------------------------------------ post-quantum TLS (weekly)
+
+  @doc """
+  EN-24 PQ-07: last weekly post-quantum TLS check from GitHub Actions (`POST /probe/pq-tls`):
+  per host up + X25519MLKEM768 or not. Kept 15 days (one missed run still shows the last one).
+  """
+  def put_pq_tls(hosts) when is_list(hosts) do
+    v = Jason.encode!(%{"at" => DateTime.utc_now() |> DateTime.to_iso8601(), "hosts" => hosts})
+    Valkey.safe(["SET", "pqtls:last", v, "EX", "1296000"])
+    :ok
+  end
+
+  def last_pq_tls do
+    case Valkey.safe(["GET", "pqtls:last"]) do
+      {:ok, v} when is_binary(v) -> Jason.decode!(v)
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
   # ------------------------------------------------------------------ snapshot
 
   @doc "Everything the page shows for `app` over `range` (24h / 7d / 28d)."

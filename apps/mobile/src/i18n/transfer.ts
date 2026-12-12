@@ -26,6 +26,7 @@ const en = {
   cancel: 'Cancel',
   done: 'All your chats are on the new phone',
   failed: "The move didn't finish. Try again: nothing gets doubled.",
+  update: 'Update Thirstr on both phones first. Chats only move with the post-quantum lock.',
   again: 'Try again',
   // new phone
   arriving: 'Older messages still arriving',
@@ -58,6 +59,7 @@ const fr: S = {
   cancel: 'Annuler',
   done: 'Tous tes chats sont sur le nouveau téléphone',
   failed: 'Le transfert n’a pas abouti. Réessaie : rien ne sera en double.',
+  update: 'Mets d’abord Thirstr à jour sur les deux téléphones. Les chats ne bougent qu’avec le verrou post-quantique.',
   again: 'Réessayer',
   arriving: 'Des messages plus anciens arrivent encore',
   arrived: 'Tous tes chats sont là',
@@ -88,6 +90,7 @@ const de: S = {
   cancel: 'Abbrechen',
   done: 'Alle Chats sind auf dem neuen Handy',
   failed: 'Der Umzug wurde nicht fertig. Versuch es nochmal: nichts wird doppelt.',
+  update: 'Aktualisiere Thirstr zuerst auf beiden Handys. Chats ziehen nur mit dem Post-Quanten-Schloss um.',
   again: 'Nochmal',
   arriving: 'Ältere Nachrichten kommen noch',
   arrived: 'Alle deine Chats sind da',

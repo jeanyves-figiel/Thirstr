@@ -497,6 +497,7 @@ defmodule ThirstrWeb.Router do
       pipe_through :auth_limit
       post "/session", ProbeController, :session
       post "/report", ProbeController, :report
+      post "/pq-tls", ProbeController, :pq_tls
     end
 
     scope "/auth" do

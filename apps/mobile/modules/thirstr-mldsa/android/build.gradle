@@ -1,0 +1,26 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.thirstr'
+version = '1.0.0'
+
+android {
+  namespace "app.thirstr.mldsa"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    externalNativeBuild {
+      cmake {
+        cFlags "-O3"
+      }
+    }
+  }
+  // EN-24 PQ-01: ML-DSA-65 in C (../cpp, mldsa-native) through JNI.
+  externalNativeBuild {
+    cmake {
+      path "CMakeLists.txt"
+    }
+  }
+}

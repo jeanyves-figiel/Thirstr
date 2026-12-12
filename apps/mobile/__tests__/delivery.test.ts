@@ -76,6 +76,8 @@ type Queued = { id: number; to_profile_id: string; from_profile_id: string; grou
 class Srv {
   kps = new Map<string, { id: number; device_id: string; key_package: string; suite?: number }[]>();
   claims: { suites?: number[]; strict?: boolean }[] = [];
+  /** Answers claims as an older server/app pairing would (suite list forced). */
+  claimOverride?: number[];
   queue: Queued[] = [];
   keys = new Map<string, unknown>();
   posts: { client_id?: string; envelopes: Env[]; blobs?: string[] }[] = [];
@@ -105,7 +107,7 @@ class Srv {
       // PQ-01: first listed suite the (single) device has; `strict` = listed suites only.
       this.claims.push({ suites: body.suites, strict: body.strict });
       const list = this.kps.get(body.to_profile_id) ?? [];
-      const suites: number[] = body.suites ?? [1];
+      const suites: number[] = this.claimOverride ?? body.suites ?? [1];
       const s = suites.find((x) => list.some((k) => (k.suite ?? 1) === x));
       const i = list.findIndex((k) => (k.suite ?? 1) === s);
       if (i < 0) throw new ApiError(409, 'unavailable');
@@ -192,7 +194,7 @@ function bobDevice() {
   return {
     got,
     /** Uploads one key package to the fake server. */
-    publish: as(async (suite: 1 | 0xf00d = 1) => {
+    publish: as(async (suite: 1 | 0xf00d | 0xf017 = 1) => {
       const kp = await mls.newKeyPackage(self, suite);
       srv.kps.set('pb', [...(srv.kps.get('pb') ?? []), { id: srv.kps.size + 1, device_id: 'db', key_package: bytes.toB64(kp.wire), suite }]);
     }),
@@ -556,34 +558,34 @@ describe('#115 friends travel only inside the E2EE chat (R-07.36)', () => {
   }, 60000);
 });
 
-describe('EN-24 PQ-01 X-Wing chats', () => {
-  it('AC-PQ.1: a new chat with a PQ phone is X-Wing from the start', async () => {
+describe('EN-24 PQ-01 full post-quantum chats', () => {
+  it('AC-PQ.1: a new chat with a PQ phone is full PQ from the start', async () => {
     const bob = bobDevice();
-    await bob.publish(0xf00d);
+    await bob.publish(0xf017);
     await bob.publish(1);
     const a = await launch();
     engines.push(a.E);
     const cid = (await a.E.openConv('pa', 'pb')).id;
     await a.E.send(cid, { t: 'text', text: 'hey' });
-    expect(srv.claims[0].suites).toEqual([0xf00d, 1]);
+    expect(srv.claims[0].suites).toEqual([0xf017, 1]);
     const gid = a.E.getConv(cid)!.groups[0];
-    expect(a.E.getConv(cid)!.pqg).toEqual([gid]);
-    expect(texts((await bob.pull()).map((p) => ({ p })) as never)).toEqual(['hey']);
-    expect(await bob.suiteOf(gid)).toBe(0xf00d);
+    expect(a.E.getConv(cid)!.gs).toEqual({ [gid]: 0xf017 });
+    expect((await bob.pull()).filter((x) => x.t === 'text').map((x) => x.text)).toEqual(['hey']);
+    expect(await bob.suiteOf(gid)).toBe(0xf017);
   }, 60000);
 
-  it('AC-PQ.2: a classical chat moves to X-Wing at the next send; old group still opens, retires after 7 days', async () => {
+  it('AC-PQ.2: a classical chat moves to full PQ at the next send; old group still opens, retires after 7 days', async () => {
     const { E, cid, bob } = await open1to1();
     await E.send(cid, { t: 'text', text: 'one' });
     const old = E.getConv(cid)!.groups[0];
-    expect(E.getConv(cid)!.pqg).toBeUndefined();
+    expect(E.getConv(cid)!.gs).toEqual({ [old]: 1 });
     await bob.pull();
 
-    // Bob's phone has no X-Wing yet: no upgrade, and no new attempt within a day.
+    // Bob's phone has no PQ yet: no upgrade, and no new attempt within a day.
     await E.send(cid, { t: 'text', text: 'two' });
     expect(E.getConv(cid)!.groups).toEqual([old]);
     const tries = srv.claims.length;
-    await bob.publish(0xf00d);
+    await bob.publish(0xf017);
     await E.send(cid, { t: 'text', text: 'three' });
     expect(srv.claims.length).toBe(tries);
 
@@ -595,23 +597,53 @@ describe('EN-24 PQ-01 X-Wing chats', () => {
       const c = E.getConv(cid)!;
       expect(c.groups).toHaveLength(2);
       expect(c.groups[1]).toBe(old);
-      expect(c.pqg).toEqual([c.groups[0]]);
+      expect(c.gs?.[c.groups[0]]).toBe(0xf017);
       expect(c.upAt).toBe(t0 + 25 * 3600_000);
       const got = await bob.pull();
       expect(got.filter((x) => x.t === 'text').map((x) => x.text)).toEqual(['one', 'two', 'three', 'four']);
-      expect(await bob.suiteOf(c.groups[0])).toBe(0xf00d);
+      expect(await bob.suiteOf(c.groups[0])).toBe(0xf017);
 
       // Bob (older state) still writes on the old group: Alice reads it.
       await bob.say(old, { t: 'text', text: 'from old' });
       await E.pull();
       expect(texts(await E.messages(cid))).toContain('from old');
 
-      // 7 days after the upgrade the classical group is forgotten at the next start.
+      // 7 days after the upgrade the weaker group is forgotten at the next start.
       E.stop();
       now.mockReturnValue(t0 + 25 * 3600_000 + 7 * 24 * 3600_000 + 1);
       const again = await launch();
       engines.push(again.E);
       expect(again.E.getConv(cid)!.groups).toEqual([c.groups[0]]);
+      // let the relaunched engine's first outbox pass finish before the next test's server exists
+      await again.E.drain();
+      await new Promise((r) => setTimeout(r, 500));
+    } finally {
+      now.mockRestore();
+    }
+  }, 60000);
+
+  it('an X-Wing + Ed25519 chat (2026-12-06 build) upgrades to full PQ too', async () => {
+    const bob = bobDevice();
+    await bob.publish(0xf00d);
+    const a = await launch();
+    engines.push(a.E);
+    const cid = (await a.E.openConv('pa', 'pb')).id;
+    // the older build claimed 0xF00D
+    srv.claimOverride = [0xf00d];
+    await a.E.send(cid, { t: 'text', text: 'x' });
+    srv.claimOverride = undefined;
+    const old = a.E.getConv(cid)!.groups[0];
+    expect(a.E.getConv(cid)!.gs?.[old]).toBe(0xf00d);
+    await bob.pull();
+    await bob.publish(0xf017);
+    const t0 = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(t0 + 25 * 3600_000);
+    try {
+      await a.E.send(cid, { t: 'text', text: 'y' });
+      const c = a.E.getConv(cid)!;
+      expect(c.gs?.[c.groups[0]]).toBe(0xf017);
+      expect(c.groups[1]).toBe(old);
+      expect((await bob.pull()).filter((x) => x.t === 'text').map((x) => x.text)).toEqual(['x', 'y']);
     } finally {
       now.mockRestore();
     }

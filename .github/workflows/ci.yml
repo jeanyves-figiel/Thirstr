@@ -102,6 +102,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test -- --ci
+      - name: Native ML-DSA-65 vs noble (EN-24 PQ-01)
+        run: node modules/thirstr-mldsa/test/check.mjs
       - name: Web build
         run: npm run build:web
         env:

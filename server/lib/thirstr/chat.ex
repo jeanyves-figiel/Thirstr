@@ -17,10 +17,14 @@ defmodule Thirstr.Chat do
   @new_contact_per_h 30
   @kinds ~w(welcome commit app)
   # EN-24 PQ-01: accepted MLS ciphersuites. 1 = MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
-  # 0xF00D = MLS_256_XWING_AES256GCM_SHA512_Ed25519 (private-use code point, ts-mls 2.x).
+  # 0xF00D = MLS_256_XWING_AES256GCM_SHA512_Ed25519 (built 2026-12-06, no longer created),
+  # 0xF017 = MLS_256_XWING_AES256GCM_SHA256_MLDSA65 (full PQ, D-28 Q1). Private-use code points (ts-mls 2.x).
   @classic 1
-  @pq 0xF00D
-  @suites [@classic, @pq]
+  @xwing_ed 0xF00D
+  @pq 0xF017
+  @suites [@classic, @xwing_ed, @pq]
+  # Full-PQ key packages carry an ML-DSA-65 key and two signatures: ~11 KB.
+  @kp_max 16 * 1024
 
   # ------------------------------------------------------------------ key packages
 
@@ -100,23 +104,42 @@ defmodule Thirstr.Chat do
 
   @doc """
   Unused key packages per own profile on this device. `count`/`last_resort` are the classical
-  suite (what older apps read); `pq` the X-Wing suite (PQ-01).
+  suite (what older apps read), `pq` the X-Wing + Ed25519 suite (2026-12-06 build), `suites` every
+  accepted suite by id (PQ-01; a suite listed here may be uploaded).
   """
   def key_package_counts(%Account{} = a, device_id) do
-    Repo.query!(
-      """
-      SELECT p.id::text,
-        count(k.id) FILTER (WHERE NOT k.last_resort AND k.cipher_suite = $3),
-        coalesce(bool_or(k.last_resort AND k.cipher_suite = $3), false),
-        count(k.id) FILTER (WHERE NOT k.last_resort AND k.cipher_suite = $4),
-        coalesce(bool_or(k.last_resort AND k.cipher_suite = $4), false)
-      FROM profiles p LEFT JOIN mls_key_packages k ON k.profile_id = p.id AND k.device_id = $2
-      WHERE p.account_id = $1 GROUP BY p.id
-      """,
-      [dump(a.id), dump(device_id), @classic, @pq]
-    ).rows
-    |> Map.new(fn [pid, c, lr, pc, plr] ->
-      {pid, %{count: c, last_resort: lr, pq: %{count: pc, last_resort: plr}}}
+    rows =
+      Repo.query!(
+        """
+        SELECT p.id::text, k.cipher_suite,
+          count(k.id) FILTER (WHERE NOT k.last_resort), coalesce(bool_or(k.last_resort), false)
+        FROM profiles p LEFT JOIN mls_key_packages k ON k.profile_id = p.id AND k.device_id = $2
+        WHERE p.account_id = $1 GROUP BY p.id, k.cipher_suite
+        """,
+        [dump(a.id), dump(device_id)]
+      ).rows
+
+    empty = %{count: 0, last_resort: false}
+    base = Map.new(@suites, &{Integer.to_string(&1), empty})
+
+    rows
+    |> Enum.group_by(&hd/1)
+    |> Map.new(fn {pid, rs} ->
+      suites =
+        Enum.reduce(rs, base, fn
+          [_, nil, _, _], acc -> acc
+          [_, s, c, lr], acc -> Map.put(acc, Integer.to_string(s), %{count: c, last_resort: lr})
+        end)
+
+      c = suites[Integer.to_string(@classic)]
+
+      {pid,
+       %{
+         count: c.count,
+         last_resort: c.last_resort,
+         pq: suites[Integer.to_string(@xwing_ed)],
+         suites: suites
+       }}
     end)
   end
 
@@ -955,7 +978,7 @@ defmodule Thirstr.Chat do
 
   defp decode_all(list) when length(list) <= 100 do
     Enum.reduce_while(list, {:ok, []}, fn b, {:ok, acc} ->
-      case decode_b64(b, 4096, :key_packages) do
+      case decode_b64(b, @kp_max, :key_packages) do
         {:ok, bin} -> {:cont, {:ok, [bin | acc]}}
         e -> {:halt, e}
       end
@@ -969,7 +992,7 @@ defmodule Thirstr.Chat do
 
   defp decode_lr(list) when is_list(list) and length(list) <= 2 do
     Enum.reduce_while(list, {:ok, []}, fn b, {:ok, acc} ->
-      case decode_b64(b, 4096, :last_resort) do
+      case decode_b64(b, @kp_max, :last_resort) do
         {:ok, bin} -> {:cont, {:ok, acc ++ [bin]}}
         e -> {:halt, e}
       end

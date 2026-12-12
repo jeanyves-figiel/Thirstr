@@ -66,11 +66,16 @@ defmodule ThirstrWeb.ChatTest do
   test "key packages: single-use consumed, last resort reused", %{alice: a, bob: b} do
     assert %{"counts" => counts} = upload(b, 1) |> json_response(200)
 
-    assert counts[b.pid] == %{
+    assert %{
              "count" => 1,
              "last_resort" => true,
-             "pq" => %{"count" => 0, "last_resort" => false}
-           }
+             "pq" => %{"count" => 0, "last_resort" => false},
+             "suites" => %{
+               "1" => %{"count" => 1, "last_resort" => true},
+               "61453" => %{"count" => 0, "last_resort" => false},
+               "61463" => %{"count" => 0, "last_resort" => false}
+             }
+           } = counts[b.pid]
 
     # the client builds its MLS identity {profile, device} from this device_id
     assert %{"counts" => %{}, "device_id" => dev} =
@@ -95,8 +100,8 @@ defmodule ThirstrWeb.ChatTest do
   @tag ac: "AC-PQ.1"
   test "PQ-01: suite read from the package, best common suite claimed, unknown refused",
        %{alice: a, bob: b} do
-    # unknown suite / not a key package → refused
-    for bad <- [kp("x", 0xF017), "not-mls"] do
+    # unknown suite / not a key package / over 16 KB → refused
+    for bad <- [kp("x", 0xF011), "not-mls", kp(String.duplicate("k", 16 * 1024), 0xF017)] do
       assert b.c
              |> recycle_authed()
              |> post("/v1/mls/keypackages", %{profile_id: b.pid, key_packages: [b64(bad)]})
@@ -104,9 +109,18 @@ defmodule ThirstrWeb.ChatTest do
     end
 
     upload(b, 2, "LR", 1)
-    assert %{"counts" => counts} = upload(b, 1, "LRQ", 0xF00D) |> json_response(200)
+    upload(b, 1, "LRX", 0xF00D)
+    # full-PQ packages are ~11 KB
+    big = String.duplicate("q", 11_000)
+    assert %{"counts" => counts} = upload(b, 1, "LRQ" <> big, 0xF017) |> json_response(200)
     assert counts[b.pid]["count"] == 2
     assert counts[b.pid]["pq"] == %{"count" => 1, "last_resort" => true}
+    assert counts[b.pid]["suites"]["61463"] == %{"count" => 1, "last_resort" => true}
+
+    [k] = claim(a, b, %{suites: [0xF017, 1]}) |> json_response(200) |> Map.fetch!("key_packages")
+    assert k["suite"] == 0xF017 and body(k["key_package"]) == "kp-#{b.pid}-1-#{0xF017}"
+    [k] = claim(a, b, %{suites: [0xF017]}) |> json_response(200) |> Map.fetch!("key_packages")
+    assert k["suite"] == 0xF017 and body(k["key_package"]) == "LRQ" <> big <> b.pid
 
     # older apps (no suites) only ever get classical
     [k] = claim(a, b) |> json_response(200) |> Map.fetch!("key_packages")
@@ -116,7 +130,7 @@ defmodule ThirstrWeb.ChatTest do
     assert k["suite"] == 0xF00D and body(k["key_package"]) == "kp-#{b.pid}-1-#{0xF00D}"
     # single-use PQ gone → last-resort PQ reused, never the other suite
     [k] = claim(a, b, %{suites: [0xF00D]}) |> json_response(200) |> Map.fetch!("key_packages")
-    assert k["suite"] == 0xF00D and body(k["key_package"]) == "LRQ" <> b.pid
+    assert k["suite"] == 0xF00D and body(k["key_package"]) == "LRX" <> b.pid
 
     assert claim(a, b, %{suites: "x"}) |> json_response(422)
   end

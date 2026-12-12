@@ -19,8 +19,8 @@ const KEY = process.env.TESTBOT_KEY ?? '';
 const POLL_MS = Number(process.env.BOT_POLL_MS ?? 20_000);
 const KP_TARGET = 30;
 const KP_MIN = 15;
-const PQ_TARGET = 6;
-const PQ_MIN = 3;
+const PQ_TARGET = 4;
+const PQ_MIN = 2;
 const STUCK_MS = 10 * 60_000;
 const H = 3600_000;
 const SCENE_MS = Number(process.env.BOT_SCENE_MS ?? 60_000);
@@ -343,11 +343,11 @@ export class Bot {
 
   async ensureKeyPackages() {
     type C = { count: number; last_resort: boolean };
-    const r = await this.api<{ counts: Record<string, C & { pq?: C }>; device_id: string }>('GET', '/mls/keypackages');
+    const r = await this.api<{ counts: Record<string, C & { suites?: Record<string, C> }>; device_id: string }>('GET', '/mls/keypackages');
     this.device = r.device_id;
     const counts = r.counts[this.me] ?? { count: 0, last_resort: false };
-    // EN-24 PQ-01: X-Wing packages too (only where the server reports them), so bot chats test the PQ suite.
-    const pq = counts.pq;
+    // EN-24 PQ-01: full-PQ packages too (only where the server lists the suite), so bot chats test it.
+    const pq = (counts as { suites?: Record<string, C> }).suites?.[String(mls.PQ)];
     const needQ = !!pq && (pq.count < PQ_MIN || !pq.last_resort);
     if (counts.count >= KP_MIN && counts.last_resort && !needQ) return;
     const me = { p: this.me, d: this.device };
@@ -385,7 +385,7 @@ export class Bot {
   async claimMany(want: string[], ctx: string): Promise<Claimed[]> {
     const got = await Promise.all(want.map((p) => this.claim(p, ctx).catch(() => [] as Claimed[])));
     if (got.flat().every((k) => k.suite === mls.PQ)) return got.flat();
-    return (await Promise.all(got.map((ks, i) => (ks[0]?.suite === mls.PQ ? this.claim(want[i], ctx, [mls.CLASSIC]).catch(() => [] as Claimed[]) : ks)))).flat();
+    return (await Promise.all(got.map((ks, i) => (ks[0] && ks[0].suite !== mls.CLASSIC ? this.claim(want[i], ctx, [mls.CLASSIC]).catch(() => [] as Claimed[]) : ks)))).flat();
   }
 
   async ensureGroup(peer: string): Promise<string> {
@@ -393,7 +393,7 @@ export class Bot {
     let first: string | null = null;
     for (const g of c.gids) {
       const s = await mls.suiteOf(g);
-      if (s === mls.PQ) return g; // PQ-01: X-Wing group first
+      if (s === mls.PQ) return g; // PQ-01: full-PQ group first
       if (s !== null && !first) first = g;
     }
     if (first) return first;
@@ -426,7 +426,7 @@ export class Bot {
       const fresh = want.filter((p) => !inGroup.has(p));
       if (!fresh.length) return;
       const suite = mls.stateSuite(state);
-      const claimed = (await Promise.all(fresh.map((p) => this.claim(p, ctx, [suite], suite === mls.PQ).catch(() => [] as Claimed[])))).flat();
+      const claimed = (await Promise.all(fresh.map((p) => this.claim(p, ctx, [suite], suite !== mls.CLASSIC).catch(() => [] as Claimed[])))).flat();
       if (!claimed.length) return;
       const r = await mls.addMembers(g.gid, claimed, ctx);
       if (!r) return;

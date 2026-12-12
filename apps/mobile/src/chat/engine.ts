@@ -12,6 +12,7 @@ import * as Recent from './recent';
 import { clearTemp as clearTempVideos } from './video';
 import * as MediaCache from './mediaCache';
 import * as mls from './mls';
+import { nativeMldsa } from '../../modules/thirstr-mldsa';
 import * as store from './store';
 import * as people from './people';
 import * as floc from './friendLoc';
@@ -164,9 +165,11 @@ export type Conv = {
   receipts?: 'off';
   /** F-07 R-07.27 per-chat switch, device only: 'off' = no translation in this chat. */
   translate?: 'off';
-  /** EN-24 PQ-01: groups of this chat on the X-Wing suite (sent on first). */
+  /** EN-24 PQ-01: ciphersuite per group id (strongest sent on first). */
+  gs?: Record<string, number>;
+  /** Built 2026-12-06: groups on X-Wing + Ed25519 (0xF00D); read as `gs`, no longer written. */
   pqg?: string[];
-  /** PQ-01 upgrade: when this chat got its first X-Wing group (old groups retire 7 days later). */
+  /** PQ-01 upgrade: when this chat got a stronger group (weaker ones retire 7 days later). */
   upAt?: number;
   /** PQ-01 upgrade: last attempt (retried at most daily while a member is on an older app). */
   upTry?: number;
@@ -285,7 +288,7 @@ export async function start(account: Me) {
   await migrateStars();
   emit('convs');
   await ensureKeyPackages().catch(() => {});
-  await retireClassical().catch(() => {});
+  await retireWeaker().catch(() => {});
   connect();
   registerPush().catch(() => {});
   pull();
@@ -348,13 +351,17 @@ export async function wipe() {
   emit('convs');
 }
 
+// PQ-01: ML-DSA-65 in native C where the build has it (noble otherwise).
+mls.useMldsa(nativeMldsa);
+
 const KP_TARGET = 30;
 const KP_MIN = 15;
-// PQ-01: X-Wing packages are ~2.7 KB (classical ~0.35 KB), so a smaller pool (data + battery).
-const PQ_TARGET = 12;
-const PQ_MIN = 6;
+// PQ-01: full post-quantum key packages are ~11 KB (classical ~0.35 KB): a small pool (data + battery).
+const PQ_TARGET = 6;
+const PQ_MIN = 3;
 
-type Counts = { count: number; last_resort: boolean; pq?: { count: number; last_resort: boolean } };
+type Pool = { count: number; last_resort: boolean };
+type Counts = Pool & { suites?: Record<string, Pool> };
 
 async function ensureKeyPackages() {
   if (!me) return;
@@ -362,8 +369,8 @@ async function ensureKeyPackages() {
   if (!r.device_id) throw new Error('no device id');
   device = r.device_id;
   for (const [profile, c] of Object.entries(r.counts)) {
-    // `pq` missing = server without PQ-01: never upload X-Wing packages there (older apps would claim them).
-    const pq = c.pq;
+    // No `suites[PQ]` = server without full-PQ support: never upload PQ packages there.
+    const pq = c.suites?.[String(mls.PQ)];
     const needC = c.count < KP_MIN || !c.last_resort;
     const needQ = !!pq && (pq.count < PQ_MIN || !pq.last_resort);
     if (!needC && !needQ) continue;
@@ -389,10 +396,10 @@ async function ensureKeyPackages() {
 }
 
 type Claimed = { id: number; device_id: string; key_package: string; profile: string; suite?: number };
-/** PQ-01: X-Wing first; the server falls back to classical per profile when a device lacks X-Wing. */
+/** PQ-01: full PQ first; the server falls back to classical per profile when a device lacks it. */
 const SUITES = [mls.PQ, mls.CLASSIC];
-/** Above this, Welcomes would outgrow 64 KB with X-Wing leaves (~1.3 KB each): stay classical. */
-const PQ_GROUP_MAX = 40;
+/** Above this, a Welcome (~7.8 KB per PQ member) would pass the 256 KB message cap: stay classical. */
+const PQ_GROUP_MAX = 24;
 
 async function claimKps(from: string, to: string, ctx: string | undefined, suites: number[], strict = false): Promise<Claimed[]> {
   const r = await api<{ key_packages: Omit<Claimed, 'profile'>[] }>('POST', '/mls/keypackages/claim', {
@@ -406,9 +413,9 @@ async function claimKps(from: string, to: string, ctx: string | undefined, suite
 }
 
 /**
- * Claims packages of several profiles for a new group in one suite: X-Wing when every profile has
- * it, else classical (profiles that answered X-Wing are claimed again in classical; their X-Wing
- * packages are single-use and topped up by their phones).
+ * Claims packages of several profiles for a new group in one suite: full PQ when every profile has
+ * it, else classical (profiles that answered PQ are claimed again in classical; their PQ packages
+ * are single-use and topped up by their phones).
  */
 async function claimForNewGroup(from: string, to: string[], ctx?: string): Promise<Claimed[]> {
   const suites = to.length > PQ_GROUP_MAX ? [mls.CLASSIC] : SUITES;
@@ -416,32 +423,35 @@ async function claimForNewGroup(from: string, to: string[], ctx?: string): Promi
   const flat = got.flat();
   if (flat.every((k) => k.suite === mls.PQ)) return flat;
   const fixed = await Promise.all(
-    got.map((ks, i) => (ks.length && ks[0].suite === mls.PQ ? claimKps(from, to[i], ctx, [mls.CLASSIC]).catch(() => [] as Claimed[]) : ks)),
+    got.map((ks, i) => (ks.length && ks[0].suite !== mls.CLASSIC ? claimKps(from, to[i], ctx, [mls.CLASSIC]).catch(() => [] as Claimed[]) : ks)),
   );
   return fixed.flat();
 }
 
-/** Group order: X-Wing groups first, then lowest id (both sides pick the same one). */
+/** Suite of a group as this chat knows it (0xF00D for groups recorded by the 2026-12-06 build). */
+const gsuite = (c: Conv, g: string) => c.gs?.[g] ?? (c.pqg?.includes(g) ? mls.XWING_ED : mls.CLASSIC);
+
+/** Group order: strongest suite first, then lowest id (both sides pick the same one). */
 function sortGroups(c: Conv) {
-  const pq = new Set(c.pqg ?? []);
-  c.groups = [...new Set(c.groups)].sort((a, b) => Number(pq.has(b)) - Number(pq.has(a)) || (a < b ? -1 : a > b ? 1 : 0));
+  c.groups = [...new Set(c.groups)].sort((a, b) => mls.rank(gsuite(c, b)) - mls.rank(gsuite(c, a)) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
-function markPq(c: Conv, gid: string, suite: number) {
-  if (suite !== mls.PQ) return;
-  const had = c.groups.some((g) => g !== gid && !(c.pqg ?? []).includes(g));
-  c.pqg = [...new Set([...(c.pqg ?? []), gid])];
-  if (had && !c.upAt) c.upAt = Date.now();
+/** Records a new group's suite; a stronger group than an existing one starts the 7-day retire clock. */
+function markSuite(c: Conv, gid: string, suite: number) {
+  const weaker = c.groups.some((g) => g !== gid && mls.rank(gsuite(c, g)) < mls.rank(suite));
+  c.gs = { ...(c.gs ?? {}), [gid]: suite };
+  if (weaker && !c.upAt) c.upAt = Date.now();
 }
 
 const RETIRE_MS = 7 * 24 * 3600_000;
 const UPGRADE_RETRY_MS = 24 * 3600_000;
 
-/** PQ-01: 7 days after a chat moved to X-Wing, its classical groups are forgotten (keys deleted). */
-async function retireClassical() {
+/** PQ-01: 7 days after a chat got a stronger group, its weaker groups are forgotten (keys deleted). */
+async function retireWeaker() {
   for (const c of Object.values(convs)) {
-    if (!c.upAt || Date.now() - c.upAt < RETIRE_MS || !c.pqg?.length) continue;
-    for (const g of c.groups.filter((x) => !c.pqg!.includes(x))) await dropGroup(c.id, g);
+    if (!c.upAt || Date.now() - c.upAt < RETIRE_MS || !c.groups.length) continue;
+    const top = mls.rank(gsuite(c, c.groups[0]));
+    for (const g of c.groups.filter((x) => mls.rank(gsuite(c, x)) < top)) await dropGroup(c.id, g);
     c.upAt = undefined;
   }
   await saveConvs();
@@ -664,8 +674,8 @@ async function handle(m: Incoming): Promise<string | 'pending' | null> {
     if (!j.ctx && !peer) return null;
     const c = j.ctx ? await ensureGroupConv(j.ctx, m.to_profile_id) : await ensureConv(m.to_profile_id, peer!);
     // Both sides may create a group at once: keep both, send on the lowest id (deterministic);
-    // X-Wing groups first (PQ-01: a welcome into one is how the peer's upgrade reaches this side).
-    markPq(c, j.groupId, j.suite);
+    // Strongest suite first (PQ-01: a welcome into one is how the peer's upgrade reaches this side).
+    markSuite(c, j.groupId, j.suite);
     if (!c.groups.includes(j.groupId)) c.groups = [...c.groups, j.groupId];
     sortGroups(c);
     await kv.set('g2c:' + j.groupId, c.id);
@@ -761,6 +771,7 @@ async function dropGroup(cid: string, gid: string, keep?: string) {
   await kv.del('g2c:' + gid);
   c.groups = c.groups.filter((g) => g !== gid);
   if (c.pqg) c.pqg = c.pqg.filter((g) => g !== gid);
+  if (c.gs) delete c.gs[gid];
   await saveConvs();
 }
 
@@ -1008,7 +1019,7 @@ export async function syncGroup(cid: string, list: { id: string; name: string }[
     const g = await mls.createWith({ p: c.me, d: device! }, claimed, c.ctx);
     await post(g.groupId, g.envelopes);
     c.groups = [g.groupId];
-    markPq(c, g.groupId, g.suite);
+    markSuite(c, g.groupId, g.suite);
     await kv.set('g2c:' + g.groupId, c.id);
     await saveConvs();
     return;
@@ -1037,7 +1048,7 @@ export async function syncGroup(cid: string, list: { id: string; name: string }[
   if (fresh.length) {
     // Same suite as the group; a member whose phones lack it joins after updating (next sync).
     const suite = mls.stateSuite(state);
-    const claimed = (await Promise.all(fresh.map((p) => claimKps(c.me, p, c.ctx, [suite], suite === mls.PQ).catch(() => [] as Claimed[])))).flat();
+    const claimed = (await Promise.all(fresh.map((p) => claimKps(c.me, p, c.ctx, [suite], suite !== mls.CLASSIC).catch(() => [] as Claimed[])))).flat();
     const r = claimed.length ? await mls.addMembers(gid, claimed, c.ctx) : null;
     if (r) {
       const commits = r.before
@@ -1341,7 +1352,7 @@ async function newGroup(c: Conv, claimed: Claimed[]): Promise<string> {
     group_id: toB64(g.gid),
     envelopes: g.envelopes,
   });
-  markPq(c, g.groupId, g.suite);
+  markSuite(c, g.groupId, g.suite);
   c.groups = [g.groupId, ...c.groups];
   sortGroups(c);
   await kv.set('g2c:' + g.groupId, c.id);
@@ -1350,21 +1361,26 @@ async function newGroup(c: Conv, claimed: Claimed[]): Promise<string> {
 }
 
 /**
- * PQ-01 / D-28 Q2: a 1:1 chat still on the classical suite moves to X-Wing at the next send once
- * every phone in it (the peer's and my other ones) has X-Wing packages: new group with the same
- * phones; history stays on the device; the old group retires 7 days later (retireClassical).
+ * PQ-01 / D-28 Q2: a 1:1 chat not yet on full PQ (classical, or X-Wing + Ed25519) moves to it at
+ * the next send once every phone in it (the peer's and my other ones) has PQ packages: new group
+ * with the same phones; history stays on the device; the old group retires 7 days later.
  */
 async function upgrade(c: Conv) {
-  if (c.pqg?.includes(c.groups[0])) return;
+  if (gsuite(c, c.groups[0]) === mls.PQ) return;
   if (c.upTry && Date.now() - c.upTry < UPGRADE_RETRY_MS) return;
   c.upTry = Date.now();
   const state = await mls.load(c.groups[0]);
-  if (!state || mls.stateSuite(state) !== mls.CLASSIC) return;
+  if (!state) return;
+  const cur = mls.stateSuite(state);
+  if (cur === mls.PQ) {
+    c.gs = { ...(c.gs ?? {}), [c.groups[0]]: cur };
+    return;
+  }
   const mine = mls.members(state).some((m) => m.p === c.me && m.d !== device);
   const peer = await claimKps(c.me, c.peer, undefined, [mls.PQ], true);
   const own = mine ? (await claimKps(c.me, c.me, undefined, [mls.PQ], true)).filter((k) => k.device_id !== device) : [];
   const all = [...peer, ...own];
-  // Never "upgrade" into another classical group (a server that ignored `strict`).
+  // Never "upgrade" into a weaker group (a server that ignored `strict`).
   if (!all.length || !all.every((k) => mls.kpSuite(fromB64(k.key_package)) === mls.PQ)) return;
   if (!device) await ensureKeyPackages();
   await newGroup(c, all);

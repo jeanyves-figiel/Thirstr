@@ -1,6 +1,8 @@
 // MLS client (F-07 R-07.1) on ts-mls 2.x, pure-JS crypto (beta-build-plan.md).
-// Two ciphersuites (EN-24 PQ-01): 1 = X25519 (classical, kept for chats with older apps) and
-// 0xF00D = X-Wing (X25519 + ML-KEM-768) + Ed25519, used whenever every member has an X-Wing key package.
+// Ciphersuites (EN-24 PQ-01): 0xF017 = X-Wing (X25519 + ML-KEM-768) + ML-DSA-65 signatures (full
+// post-quantum, D-28 Q1), used whenever every member has such a key package; 1 = X25519 + Ed25519
+// (classical, for chats with older apps); 0xF00D = X-Wing + Ed25519 (built 2026-12-06, still opened
+// and upgraded, no longer created). ML-DSA runs in native C when the app has it (useMldsa).
 // One MLS identity per (own profile, this device): credential identity = {"p": profile, "d": device}.
 // Nothing here talks to the network except through the callbacks in engine.ts.
 import {
@@ -40,14 +42,54 @@ import { concat, fromB64, fromUtf8, hex, rand, toB64, utf8 } from './bytes';
 import { kv } from './kv';
 
 export const CLASSIC = 1;
-export const PQ = 0xf00d;
-export type SuiteId = typeof CLASSIC | typeof PQ;
-const NAMES = { [CLASSIC]: 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519', [PQ]: 'MLS_256_XWING_AES256GCM_SHA512_Ed25519' } as const;
+export const XWING_ED = 0xf00d;
+export const PQ = 0xf017;
+export type SuiteId = typeof CLASSIC | typeof XWING_ED | typeof PQ;
+const NAMES = {
+  [CLASSIC]: 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519',
+  [XWING_ED]: 'MLS_256_XWING_AES256GCM_SHA512_Ed25519',
+  [PQ]: 'MLS_256_XWING_AES256GCM_SHA256_MLDSA65',
+} as const;
+/** Higher = stronger; a chat sends on its strongest group and upgrades to PQ. */
+export const rank = (id: number | null | undefined) => (id === PQ ? 2 : id === XWING_ED ? 1 : 0);
+const isSuite = (id: number): id is SuiteId => id === CLASSIC || id === XWING_ED || id === PQ;
+
+type Mldsa = {
+  keypair(seed: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array };
+  sign(sk: Uint8Array, msg: Uint8Array): Uint8Array;
+  verify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean;
+};
+let mldsa: Mldsa | null = null;
+/** Native ML-DSA-65 (modules/thirstr-mldsa); same bytes as noble, which stays the fallback. */
+export const useMldsa = (m: Mldsa | null) => {
+  mldsa = m;
+};
+
+async function makeImpl(id: SuiteId): Promise<CiphersuiteImpl> {
+  const base = await getCiphersuiteImpl(NAMES[id], nobleCryptoProvider);
+  if (id !== PQ) return base;
+  const js = base.signature;
+  return {
+    ...base,
+    signature: {
+      sign: async (sk, msg) => (mldsa ? mldsa.sign(sk, msg) : js.sign(sk, msg)),
+      verify: async (pk, msg, sig) => (mldsa ? mldsa.verify(pk, msg, sig) : js.verify(pk, msg, sig)),
+      keygen: async () => {
+        if (!mldsa) return js.keygen();
+        const seed = rand(32);
+        const k = mldsa.keypair(seed);
+        seed.fill(0);
+        return { publicKey: k.publicKey, signKey: k.secretKey };
+      },
+    },
+  };
+}
+
 const impls: Partial<Record<SuiteId, Promise<CiphersuiteImpl>>> = {};
-/** Ciphersuite implementation; anything but the two Thirstr suites is refused (PQ-06). */
+/** Ciphersuite implementation; anything but the Thirstr suites is refused (PQ-06). */
 export const suite = (id: number = CLASSIC): Promise<CiphersuiteImpl> => {
-  if (id !== CLASSIC && id !== PQ) return Promise.reject(new Error('unsupported_suite'));
-  return (impls[id] ??= getCiphersuiteImpl(NAMES[id], nobleCryptoProvider));
+  if (!isSuite(id)) return Promise.reject(new Error('unsupported_suite'));
+  return (impls[id] ??= makeImpl(id));
 };
 
 /**
@@ -223,12 +265,13 @@ export type Envelope = { to_profile_id: string; to_device_id: string; kind: 'wel
  * Creates a 1:1 (or small) group from claimed key packages. Returns the group id and welcome
  * envelopes. Welcome wire = sha256(recipient key package) ‖ MLS Welcome, so the receiver finds
  * its private key package without trial decryption.
- * Suite (PQ-01): X-Wing when every claimed package is X-Wing, else classical (packages of the
- * other suite are then left out; the caller claims classical ones for them first, see engine.ts).
+ * Suite (PQ-01): the claimed packages' suite when they all share one, else classical (packages of
+ * another suite are then left out; the caller claims classical ones for them first, see engine.ts).
  */
 export async function createWith(me: Member, claimed: Claimed[], ctx?: string) {
   const all = claimed.map((c) => ({ c, wire: fromB64(c.key_package) }));
-  const id: SuiteId = all.length && all.every((k) => kpSuite(k.wire) === PQ) ? PQ : CLASSIC;
+  const first = all.length ? kpSuite(all[0].wire) : CLASSIC;
+  const id: SuiteId = isSuite(first) && all.every((k) => kpSuite(k.wire) === first) ? first : CLASSIC;
   const kps = all.filter((k) => kpSuite(k.wire) === id);
   const ctx0 = await context(id);
   const own = await generateKeyPackage({ credential: credential(me), cipherSuite: ctx0.cipherSuite });

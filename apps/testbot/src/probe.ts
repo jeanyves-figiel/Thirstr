@@ -63,7 +63,7 @@ let pqServer = false;
 async function keyPackages(role: string, s: Sess, profile: string) {
   as(role);
   const r = await api(s, 'GET', '/mls/keypackages');
-  pqServer = !!r?.counts?.[profile]?.pq;
+  pqServer = !!r?.counts?.[profile]?.suites?.[String(mls.PQ)];
   const kp = toB64((await mls.newKeyPackage({ p: profile, d: s.device_id }, pqServer ? mls.PQ : mls.CLASSIC)).wire);
   await api(s, 'POST', '/mls/keypackages', { profile_id: profile, key_packages: [kp], reset: true });
 }
@@ -123,7 +123,7 @@ async function run() {
     as('a');
     const claimed = await api(a, 'POST', '/mls/keypackages/claim', { from_profile_id: A.profile_id, to_profile_id: B.profile_id, suites: [mls.PQ, mls.CLASSIC] });
     const g = await mls.createWith({ p: A.profile_id, d: a.device_id }, claimed.key_packages.map((k: object) => ({ ...k, profile: B.profile_id })));
-    if (pqServer && g.suite !== mls.PQ) throw new StepError('send', `chat suite ${g.suite}, expected X-Wing`);
+    if (pqServer && g.suite !== mls.PQ) throw new StepError('send', `chat suite ${g.suite}, expected full PQ (${mls.PQ})`);
     await api(a, 'POST', '/mls/messages', { from_profile_id: A.profile_id, group_id: toB64(g.gid), envelopes: g.envelopes });
 
     // B1 joins from the welcome it gets on the socket.

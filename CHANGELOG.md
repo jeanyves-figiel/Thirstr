@@ -6,6 +6,9 @@ When a build brings something people can see or use, also add a 2–4 line note 
 
 ## [Unreleased]
 
+### Changed
+- **Project on standby** (ops, #369, 2026-12-18, owner request): all Fly machines stopped (API prod/staging, classifier, DB after a final full encrypted backup + volume snapshot, Valkey, test bot), API/classifier `autostart` off, every GitHub Actions workflow disabled. Nothing deleted; data recoverable. What still costs and how to resume: `docs/runbooks/standby.md`.
+
 ### Security
 - **Old-format chat transfer refused** (app, #359, EN-24 PQ-02): moving chats to a new phone now requires the post-quantum (X-Wing) format on both phones. A new phone refuses a v1 transfer and an old phone never sends one; both show "Update Thirstr on both phones" (en/fr/de). Device link itself is unchanged.
 

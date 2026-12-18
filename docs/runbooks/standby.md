@@ -15,7 +15,7 @@ Since **2026-12-18 06:38 UTC** Thirstr is on standby at the owner's request: eve
 
 ## What still costs (kept on purpose, data stays recoverable)
 - Fly volumes: `thirstr-db-prod` 3 GB, `thirstr-db-staging` 1 GB, `thirstr-bot-staging` 1 GB (billed while they exist, stopped or not) + their daily snapshots (5 d).
-- Fly stopped machines: root filesystem storage of the 11 stopped machines.
+- Fly stopped machines: root filesystem storage of the 10 stopped machines.
 - Tigris buckets: `thirstr-backups-{prod,staging}` (encrypted pgBackRest), `thirstr-public-{prod,staging}` (photos). Storage only.
 - Fly registry images (deploy images).
 - Domain thirstr.fun (GoDaddy, yearly), Apple Developer Program (€99/yr), Pushover (one-time), Google Play (one-time). ImprovMX forwarding for hello@thirstr.fun stays (free plan).
